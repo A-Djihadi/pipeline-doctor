@@ -6,6 +6,16 @@ en gardant les parties utiles (debut + fin, ou la fin est la ou ca casse).
 import re
 
 _KEYWORD = r"(?:password|passwd|secret|token|api[_-]?key)"
+_NAME_END = rf"(?:(?!{_KEYWORD})[A-Za-z0-9_.-])*"
+
+# Textes ordinaires a ne pas masquer apres un nom evocateur.
+# `"jsonwebtoken": "^9.0.2"` : une version de paquet, pas un secret.
+_VERSION = (r"(?:(?:[\^~=]|[<>]=? ?)?v?\d{1,5}(?:\.(?:\d{1,5}|x|\*)){1,3}"
+            r"(?:-(?:alpha|beta|rc|next|canary)[.\d]*)?|\*|latest)")
+# `option --token is required` : une phrase, pas une valeur. `--secret id=...` : docker build.
+_PROSE = (r"(?:(?:is|was|are|must|should|may|can|cannot|will|has|needs?|requires?|required|expects?|"
+          r"missing|not|and|or|with|without|via|for|from|to|in|on|instead|option|options|flag|flags|"
+          r"argument|value|est|doit|ou|et)(?![^\s,.;:)])|id=)")
 
 # (nom, regex) -> remplace par [REDACTED:nom], ou seulement le groupe `secret` s'il existe.
 # Le log est une entree non fiable : chaque regex doit rester lineaire. On evite donc les
@@ -15,12 +25,28 @@ SECRET_PATTERNS = [
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("slack_token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}")),
+    ("github_token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
+    ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*")),
+    ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}")),
+    ("basic_auth", re.compile(
+        r"(?i)\bauthorization(?:\\*[\"'])?\s*[=:]\s*(?:\\*[\"'])?basic\s+"
+        r"(?!(?:auth|authentication|authorization|credentials?|realm|header|scheme|required|missing)\b)"
+        r"(?P<secret>[A-Za-z0-9+/_-]{4,}=*)")),
     ("url_credentials", re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")),
     # cle=valeur avec un nom evocateur : password=..., api_key: ..., secret=...
     # Le debut du nom est inutile (il est conserve) ; la fin s'arrete au mot-cle suivant.
     ("secret", re.compile(
-        rf"(?i){_KEYWORD}(?:(?!{_KEYWORD})[A-Za-z0-9_.-])*"
+        rf"(?i){_KEYWORD}{_NAME_END}"
         r"\s*[=:]\s*(?P<secret>\"[^\"]+\"|'[^']+'|\S+)")),
+    # JSON ou dict : "password": "...", y compris echappe (\"password\": \"...\").
+    ("secret", re.compile(
+        rf"(?i){_KEYWORD}{_NAME_END}\\*[\"']\s*[=:]\s*(?P<quote>\\*[\"'])"
+        rf"(?!\[REDACTED:|{_VERSION}(?: \|\| {_VERSION})*(?P=quote))"
+        r"(?P<secret>(?:(?!(?P=quote))(?:\\.|[^\\\n]))+)")),
+    # Option de ligne de commande : --password ..., --api-key ...
+    ("secret", re.compile(
+        rf"(?i)(?<![\w.-])--?(?!-|no-)[a-z0-9_.-]{{0,64}}{_KEYWORD}[ \t]+(?!-|\[REDACTED:|{_PROSE})"
+        r"(?P<secret>\"[^\"\n]+\"|'[^'\n]+'|\S+)")),
 ]
 
 _KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")

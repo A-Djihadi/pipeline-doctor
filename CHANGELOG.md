@@ -24,6 +24,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) - versionnage 
 
 ### Security
 - Sanitizer : temps de nettoyage lineaire quel que soit le contenu du log. Un log particulier pouvait occuper l'agent tres longtemps et l'empecher de traiter les autres builds.
+- Sanitizer : six formes de secrets supplementaires masquees (jetons GitHub *fine-grained*, GitLab et npm, valeurs JSON, options de ligne de commande, en-tete `Authorization: Basic`).
 - Le log brut ne transite plus par l'etat du graphe (contexte d'execution LangGraph) : il n'apparait plus en entree des spans Langfuse, meme sans le `mask`.
 - `evals --langfuse` pousse dans le dataset un log nettoye par le sanitizer (le `mask` ne couvre pas les datasets) ; le log brut reste local pour l'execution et l'evaluateur `no_secret_leak`.
 
