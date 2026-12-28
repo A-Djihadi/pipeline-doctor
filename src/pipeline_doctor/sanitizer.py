@@ -14,7 +14,8 @@ import re
 #
 # Differences voulues : ni entropie ni delimiteur final exige, et les longueurs exactes deviennent des
 # minimums quand le prefixe suffit (un jeton colle a du texte est masque en entier). Les formats que
-# gitleaks ne reconnait qu'a cote d'un nom de service n'y sont pas.
+# gitleaks ne reconnait qu'a cote d'un nom de service n'y sont pas. Des services absents de gitleaks sont
+# ajoutes a la fin.
 _AN = "[A-Za-z0-9]"
 _ID = "[A-Za-z0-9_-]"
 _HEX = "[A-Fa-f0-9]"
@@ -42,9 +43,10 @@ FORMATS = (
     ("aws_bedrock_key", ANYWHERE, ("bedrock-api-key-",), _B64 + "{20,}={0,2}"),
     ("stripe_key", WORD, ("sk_live_", "sk_test_", "sk_prod_", "rk_live_", "rk_test_", "rk_prod_"), _AN + "{10,}"),
     ("stripe_key", WORD, ("whsec_",), _AN + "{16,}"),
-    ("api_key", WORD, ("sk-",), f"(?:(?:ant|proj|svcacct|admin|or)-{_ID}{{20,}}|{_AN}{{32,}})"),
+    ("api_key", WORD, ("sk-",), f"(?:(?:ant|proj|svcacct|admin|or|lf)-{_ID}{{20,}}|{_AN}{{32,}})"),
     ("google_key", WORD, ("AIza",), _ID + "{30,}"),
-    ("jwt", STRICT, ("eyJ",), rf"{_ID}{{8,}}\.eyJ{_ID}{{8,}}\.{_ID}*"),
+    # Jeton chiffre (JWE, cinq parties, la deuxieme parfois vide : RFC 7516, section 7.1), puis jeton signe.
+    ("jwt", STRICT, ("eyJ",), rf"{_ID}{{8,}}\.(?:{_ID}*\.{_ID}{{12,}}\.{_ID}+\.{_ID}{{16,}}|eyJ{_ID}{{8,}}\.{_ID}*)"),
     ("grafana_token", WORD, ("eyJrIjoi",), _AN + "{70,}={0,3}"),
     ("grafana_token", WORD, ("glc_",), _B64 + "{32,}={0,3}"),
     ("grafana_token", WORD, ("glsa_",), f"{_AN}{{32}}_{_HEX}{{8}}"),
@@ -67,7 +69,9 @@ FORMATS = (
     ("cloudflare_key", WORD, ("v1.0-",), "[a-f0-9]{24}-[a-f0-9]{146,}"),
     ("databricks_token", WORD, ("dapi",), "[a-f0-9]{32}(?:-[0-9])?" + _END),
     ("digitalocean_token", WORD, ("doo_v1_", "dop_v1_", "dor_v1_"), _AN + "{64,}"),
-    ("doppler_token", ANYWHERE, ("dp.pt.",), _AN + "{43,}"),
+    # https://docs.doppler.com/reference/auth-token-formats
+    ("doppler_token", ANYWHERE, ("dp.pt.", "dp.ct.", "dp.sa.", "dp.said.", "dp.scim.", "dp.audit."), _AN + "{40,}"),
+    ("doppler_token", ANYWHERE, ("dp.st.",), rf"(?:[a-z0-9_-]{{2,35}}\.)?{_AN}{{40,}}"),
     ("duffel_token", ANYWHERE, ("duffel_test_", "duffel_live_"), "[A-Za-z0-9_=-]{43,}"),
     ("dynatrace_token", ANYWHERE, ("dt0c01.",), rf"{_AN}{{24}}\.{_AN}{{64,}}"),
     ("easypost_token", WORD, ("EZAK", "EZTK"), _AN + "{54}" + _END),
@@ -107,6 +111,29 @@ FORMATS = (
     ("vault_token", WORD, ("hvb.", "hvs."), _ID + "{90,}"),
     # Au moins un chiffre : `s.` suivi d'un long nom est courant dans du JavaScript compile.
     ("vault_token", WORD, ("s.",), rf"(?=[A-Za-z]{{0,23}}[0-9]){_AN}{{24}}(?![A-Za-z0-9_.(-])"),
+    # Services absents de gitleaks 8.30.1. Un lien indique ce que le service documente. Sans lien, nous n'avons
+    # pas trouve de format publie : la longueur est un minimum, a revoir si le service la change.
+    ("docker_token", ANYWHERE, ("dckr_pat_", "dckr_oat_"), _ID + "{20,}"),
+    ("sonarqube_token", WORD, ("squ_", "sqp_", "sqa_"), _HEX + "{40,}"),
+    ("google_token", WORD, ("ya29.",), _ID + "{30,}"),
+    ("google_secret", ANYWHERE, ("GOCSPX-",), _ID + "{20,}"),
+    # `lsv2_tr_` : https://docs.langchain.com/langsmith/create-account-api-key
+    ("langsmith_key", ANYWHERE, ("lsv2_pt_", "lsv2_sk_", "lsv2_tr_"), f"{_HEX}{{32}}_{_HEX}{{10,}}"),
+    ("groq_key", WORD, ("gsk_",), _AN + "{40,}"),
+    ("xai_key", WORD, ("xai-",), _AN + "{60,}"),
+    ("nvidia_key", WORD, ("nvapi-",), _ID + "{40,}"),
+    # 40 caracteres en tout : https://replicate.com/docs/topics/security/api-tokens
+    ("replicate_token", WORD, ("r8_",), _AN + "{37,}"),
+    ("supabase_token", WORD, ("sbp_",), _HEX + "{40,}"),
+    # Prefixe : https://supabase.com/docs/guides/getting-started/api-keys
+    ("supabase_key", WORD, ("sb_secret_",), rf"(?={_ID}{{0,40}}[0-9]){_ID}{{20,}}"),
+    # Prefixes : https://tailscale.com/docs/reference/key-prefixes
+    ("tailscale_key", ANYWHERE, ("tskey-",), rf"(?:api|auth|client|scim|webhook)-{_AN}+-{_AN}{{16,}}"),
+    ("bitbucket_token", WORD, ("ATBB",), _AN + "{32,}"),
+    ("figma_token", WORD, ("figd_",), _ID + "{36,}"),
+    ("hubspot_token", WORD, ("pat-",), rf"[a-z]{{2,4}}[0-9]-{_HEX}{{8}}(?:-{_HEX}{{4}}){{3}}-{_HEX}{{12}}"),
+    ("posthog_key", WORD, ("phx_",), _AN + "{40,}"),
+    ("nuget_key", WORD, ("oy2",), "[a-z0-9]{43}" + _END),
 )
 
 

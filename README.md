@@ -14,7 +14,7 @@ Agent qui lit le log d'un build CI en echec et propose un diagnostic : cause pro
 ## Principes
 - **Lecture seule** envers la CI et le depot surveille : l'agent lit, il n'applique rien.
 - **Correctifs sur opt-in, jamais merges par l'agent** : en mode `pr`, l'agent ouvre une PR *draft* depuis un fork bot ; il ne peut pas la merger, l'approuver ni lancer sa CI lui-meme (ADR-0008).
-- **Secrets masques** avant tout envoi a un modele : formats de jetons repris de gitleaks 8.30.1, mots de passe, en-tetes `Authorization`, cles privees, URLs avec identifiants. Le nettoyage reconnait des formes : il reduit le risque, sans garantie.
+- **Secrets masques** avant tout envoi a un modele : formats de jetons repris de gitleaks 8.30.1 et completes pour 17 services (dont Docker Hub, SonarQube, Google et Supabase), jetons chiffres, mots de passe, en-tetes `Authorization`, cles privees, URLs avec identifiants. Le nettoyage reconnait des formes : il reduit le risque, sans garantie.
 - **Local only** : Ollama traite tous les diagnostics, aucun modele cloud (ni DeepSeek, ni Claude), aucune cle API cloud.
 - **Zero dependance** pour le coeur : bibliotheque standard Python uniquement. LangGraph et Langfuse sont un extra optionnel (`requirements-agent.txt`).
 
@@ -100,6 +100,8 @@ l'agent peut proposer un patch minimal (search/replace exact + gardes determinis
 PD_FIX_MODE=pr PD_FIX_FORK=pd-bot/pipeline-doctor PD_FIX_TOKEN=<classic-pat-public_repo> \
 PYTHONPATH=src python -m pipeline_doctor.agent --once
 ```
+
+Si Slack refuse l'annonce d'un correctif, elle attend dans la base et repart au passage suivant, comme une alerte.
 
 Tout est **off par defaut** : sans `PD_FIX_MODE`, le comportement v1 est identique. Voir
 [ADR-0008](docs/adr/0008-fix-pr-human-validation.md) et [deploy/](deploy/) pour les actions owner.
