@@ -97,23 +97,34 @@ def is_denied(path: str) -> bool:
 # Extensions reconnues comme fichiers de code/configuration editables.
 _EXT = (r"pyi|py|java|kts|kt|scala|groovy|jsx|mjs|cjs|js|tsx|ts|go|rs|rb|php|"
         r"cs|cc|cpp|c|hpp|h|swift|xml|json|toml|ya?ml|cfg|ini|txt|gradle|properties|sql")
-_PATH_TOKEN = re.compile(r"[\w./\\-]+\.(?:" + _EXT + r")")
+_PATH_RUN = re.compile(r"[\w./\\-]+")
+_PATH_EXT = re.compile(r"\.(?:" + _EXT + r")")
 
 _MANIFESTS = ("package.json", "requirements.txt", "pyproject.toml", "setup.cfg",
               "pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "Cargo.toml",
               "Gemfile", "composer.json")
 
 
-def _strip_linecol(token: str) -> str:
-    """Retire un suffixe `:<ligne>[:<col>]` ou `:[<l>,<c>]` (deja exclu du regex)."""
-    token = re.sub(r":\d+(?::\d+)?$", "", token)
-    token = re.sub(r":\[\d+,\d+\]$", "", token)
-    return token
+def _path_tokens(text: str):
+    """Suites de caracteres de chemin, coupees apres leur derniere extension connue.
+
+    Deux passes au lieu d'une seule regex : sur une longue suite sans extension, celle-ci
+    recommencait depuis chaque caractere.
+    """
+    for run in _PATH_RUN.finditer(text):
+        end = None
+        for ext in _PATH_EXT.finditer(run.group(), 1):    # 1 : au moins un caractere avant le point
+            end = ext.end()
+        if end:
+            yield run.group()[:end]
 
 
-def _map_token(token: str, index: dict) -> str | None:
-    """Resout un jeton vers un chemin d'arbre par plus long suffixe sur `/`."""
-    parts = token.split("/")
+def _map_token(token: str, index: dict, max_depth: int) -> str | None:
+    """Resout un jeton vers un chemin d'arbre par plus long suffixe sur `/`.
+
+    Un suffixe plus profond que l'arbre (`max_depth`) ne peut pas y figurer.
+    """
+    parts = token.rsplit("/", max_depth)[-max_depth:]
     for i in range(len(parts)):
         tail = "/".join(parts[i:])
         if tail in index:
@@ -127,27 +138,27 @@ def _map_token(token: str, index: dict) -> str | None:
 def candidate_paths(log: str, tree: dict[str, str], category: str) -> list[str]:
     """Chemins du `tree` a proposer au modele, dans l'ordre de premiere apparition."""
     index = {}
+    max_depth = max((path.count("/") + 1 for path in tree), default=1)
     for path in tree:
         parts = path.split("/")
         for i in range(len(parts)):
             index.setdefault("/".join(parts[i:]), []).append(path)
 
-    seen: list[str] = []
+    seen: dict[str, None] = {}    # ordonne, sans doublon
 
     def add_from(text: str) -> None:
-        for m in _PATH_TOKEN.finditer(text):
-            token = _strip_linecol(m.group(0)).replace("\\", "/")
-            mapped = _map_token(token, index)
-            if mapped and mapped not in seen:
-                seen.append(mapped)
+        for token in _path_tokens(text):
+            mapped = _map_token(token.replace("\\", "/"), index, max_depth)
+            if mapped:
+                seen.setdefault(mapped)
 
     add_from(rules.error_windows(log))
     add_from(log)
 
     if category == "dependency":
         for manifest in _MANIFESTS:
-            if manifest in tree and manifest not in seen:
-                seen.append(manifest)
+            if manifest in tree:
+                seen.setdefault(manifest)
 
     out: list[str] = []
     for path in seen:
