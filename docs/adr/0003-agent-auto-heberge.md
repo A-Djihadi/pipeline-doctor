@@ -22,6 +22,8 @@ tunnel ou un runner qui embarque Ollama sont possibles mais fragiles / non « on
    journalise `llm_error` ; sans `SLACK_WEBHOOK_URL`, on n'echoue pas. Si l'envoi Slack echoue, on
    journalise `notify_error` et le run est repris aux passages suivants tant qu'il figure dans la
    liste lue par l'agent (10 derniers runs), 5 essais au plus, puis `notify_failed` (final).
+   Un log illisible est compte de la meme facon (`log_error`, puis `log_failed`) : l'agent passe au
+   run suivant, et aucune alerte ne part pour ce run tant que son log n'est pas lisible.
    Limite : si Slack a recu le message mais que sa reponse se perd, l'alerte peut partir deux fois.
 5. **Declencheurs** : `--once` (cron) ou `--interval` (service systemd). Le workflow GitHub
    `diagnose.yml` (session 2) reste un fallback sans LLM, non utilise par defaut en production.

@@ -28,6 +28,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) - versionnage 
 - Slack : les textes venus du log, du modele ou des noms de branche, de job et de depot sont echappes et bornes ; seuls les liens construits par l'agent sont cliquables.
 - Correctifs proposes : refus de tout script d'installation ajoute ou modifie (`install_script`) et de toute commande qui donne un telechargement a un interpreteur (`remote_script`), dans tous les fichiers editables.
 - Agent : une alerte que Slack n'a pas acceptee (`notify_error`) est reprise aux passages suivants, 5 essais au plus, puis marquee `notify_failed`. Nouvelle table `notify_attempts` ; une base existante s'ouvre sans migration.
+- Agent : un log illisible n'arrete plus le passage. Le run est repris 5 fois au plus (`log_error`), puis marque `log_failed` ; meme regle pour Jenkins.
 - Deploiement : compte dedie a la place de root, fichier de secrets lisible par ce compte seul, variables bien transmises a l'agent dans les commandes documentees (`set -a`), journal dans `/var/lib/pipeline-doctor`.
 - Service systemd isole (`ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, appels systeme filtres) ; exposition `systemd-analyze security` de 9.0 a 1.2. Le journal passe par `StateDirectory=`.
 - Le log brut ne transite plus par l'etat du graphe (contexte d'execution LangGraph) : il n'apparait plus en entree des spans Langfuse, meme sans le `mask`.

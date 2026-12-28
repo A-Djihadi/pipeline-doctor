@@ -4,8 +4,9 @@ Chaque run CI en echec est traite une seule fois : son id est enregistre,
 pour ne jamais re-notifier le meme echec au passage suivant. L'historique
 (posologie) servira de base a la session 4 (journal des diagnostics).
 
-Exception : une alerte Slack qui n'est pas partie (`notify_error`) est reprise aux passages
-suivants, `MAX_NOTIFY_ATTEMPTS` envois au plus, puis le statut devient `notify_failed`.
+Exceptions, reprises aux passages suivants, `MAX_NOTIFY_ATTEMPTS` essais au plus par run :
+- une alerte Slack qui n'est pas partie (`notify_error`, puis `notify_failed`) ;
+- un log illisible (`log_error`, puis `log_failed`).
 """
 import json
 import sqlite3
@@ -14,6 +15,9 @@ import time
 MAX_NOTIFY_ATTEMPTS = 5
 NOTIFY_PENDING = "notify_error"    # sera repris au passage suivant
 NOTIFY_FAILED = "notify_failed"    # abandon, etat final
+LOG_PENDING = "log_error"          # log illisible, sera repris au passage suivant
+LOG_FAILED = "log_failed"          # abandon, etat final
+_PENDING = (NOTIFY_PENDING, LOG_PENDING)
 
 
 def _now() -> str:
@@ -98,8 +102,8 @@ def run_status(conn: sqlite3.Connection, run_id) -> str | None:
 
 
 def is_processed(conn: sqlite3.Connection, run_id) -> bool:
-    """Faux si le run est inconnu, ou si son alerte doit encore partir."""
-    return run_status(conn, run_id) not in (None, NOTIFY_PENDING)
+    """Faux si le run est inconnu, ou s'il doit etre repris."""
+    return run_status(conn, run_id) not in (None, *_PENDING)
 
 
 def set_run_status(conn: sqlite3.Connection, run_id, status):
@@ -107,8 +111,8 @@ def set_run_status(conn: sqlite3.Connection, run_id, status):
     conn.commit()
 
 
-def notify_failure(conn: sqlite3.Connection, source, source_ref) -> str:
-    """Compte un essai rate ; retourne le statut a journaliser (repris plus tard, ou final)."""
+def _count_failure(conn: sqlite3.Connection, source, source_ref) -> bool:
+    """Compte un essai rate ; vrai si c'etait le dernier."""
     conn.execute(
         "INSERT INTO notify_attempts (source, source_ref, attempts) VALUES (?, ?, 1) "
         "ON CONFLICT (source, source_ref) DO UPDATE SET attempts = attempts + 1",
@@ -119,7 +123,17 @@ def notify_failure(conn: sqlite3.Connection, source, source_ref) -> str:
         "SELECT attempts FROM notify_attempts WHERE source = ? AND source_ref = ?",
         (source, str(source_ref)),
     ).fetchone()[0]
-    return NOTIFY_FAILED if attempts >= MAX_NOTIFY_ATTEMPTS else NOTIFY_PENDING
+    return attempts >= MAX_NOTIFY_ATTEMPTS
+
+
+def notify_failure(conn: sqlite3.Connection, source, source_ref) -> str:
+    """Alerte non partie : statut a journaliser (repris plus tard, ou final)."""
+    return NOTIFY_FAILED if _count_failure(conn, source, source_ref) else NOTIFY_PENDING
+
+
+def log_failure(conn: sqlite3.Connection, source, source_ref) -> str:
+    """Log illisible : statut a journaliser (repris plus tard, ou final)."""
+    return LOG_FAILED if _count_failure(conn, source, source_ref) else LOG_PENDING
 
 
 def record(conn: sqlite3.Connection, run_id, repo, workflow, branch, diagnosis, status):
@@ -155,8 +169,8 @@ def build_status(conn: sqlite3.Connection, build_key) -> str | None:
 
 
 def is_build_processed(conn: sqlite3.Connection, build_key) -> bool:
-    """Faux si le build est inconnu, ou si son alerte doit encore partir."""
-    return build_status(conn, build_key) not in (None, NOTIFY_PENDING)
+    """Faux si le build est inconnu, ou s'il doit etre repris."""
+    return build_status(conn, build_key) not in (None, *_PENDING)
 
 
 def set_build_status(conn: sqlite3.Connection, build_key, status):

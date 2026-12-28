@@ -21,7 +21,8 @@ Politique d'idempotence : un run (GitHub) ou un build (Jenkins) est traite une s
 fois (journal). Si le diagnostic LLM echoue, on notifie quand meme avec « diagnostic
 indisponible » et on journalise `llm_error`. Si l'envoi Slack echoue, statut
 `notify_error` : le run est repris aux passages suivants, puis `notify_failed` (final) apres
-`journal.MAX_NOTIFY_ATTEMPTS` essais. Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
+`journal.MAX_NOTIFY_ATTEMPTS` essais. Un log illisible suit la meme regle (`log_error`, puis
+`log_failed`) et ne bloque pas les autres runs. Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
 """
 import argparse
 import json
@@ -32,8 +33,9 @@ import time
 from .github import failed_job_ids, job_log, list_jobs, list_runs, run_url
 from .jenkins import JenkinsError, build_url, check_base_url, console_log, list_failed_builds
 from .fixflow import FixSettings, run_fix
-from .journal import build_status, has_fix, is_build_processed, is_processed, notify_failure
+from .journal import NOTIFY_PENDING, build_status, has_fix, is_build_processed, is_processed
 from .journal import init as init_journal
+from .journal import log_failure, notify_failure
 from .journal import record, record_build, run_status, set_build_status, set_run_status
 from .llm import ask_ollama
 from .sanitizer import sanitize
@@ -68,6 +70,22 @@ def _diagnose(raw, cleaned, session_id, metadata):
     return diagnosis, status, source
 
 
+def _run_unreadable(conn, run_id, repo, workflow, branch):
+    """Compte l'essai. Une alerte en attente garde le diagnostic deja journalise."""
+    if run_status(conn, run_id) == NOTIFY_PENDING:
+        set_run_status(conn, run_id, notify_failure(conn, "github", run_id))
+    else:
+        record(conn, run_id, repo, workflow, branch, None, log_failure(conn, "github", run_id))
+
+
+def _build_unreadable(conn, key, base, job, number):
+    """Comme `_run_unreadable`, pour un build Jenkins."""
+    if build_status(conn, key) == NOTIFY_PENDING:
+        set_build_status(conn, key, notify_failure(conn, "jenkins", key))
+    else:
+        record_build(conn, key, base, job, number, None, log_failure(conn, "jenkins", key))
+
+
 def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
     """Un passage : traite les runs en echec non encore vus. Retourne le nombre traite."""
     conn = init_journal(db_path)
@@ -80,19 +98,15 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
             if is_processed(conn, run_id):
                 continue
 
+            branch = run.get("head_branch") or "-"
             try:
                 failed = failed_job_ids(list_jobs(repo, str(run_id), token))
                 raw = "\n\n".join(job_log(repo, str(jid), token) for jid in failed)
             except Exception as exc:
-                if run_status(conn, run_id) is None:
-                    raise
-                # Reprise d'une alerte : un log devenu illisible compte comme un essai et ne
-                # bloque pas les autres runs.
-                print(f"[agent] reprise impossible (run {run_id}) : {exc}", file=sys.stderr)
+                print(f"[agent] log illisible (run {run_id}) : {exc}", file=sys.stderr)
                 if not dry_run:
-                    set_run_status(conn, run_id, notify_failure(conn, "github", run_id))
+                    _run_unreadable(conn, run_id, repo, workflow, branch)
                 continue
-            branch = run.get("head_branch") or "-"
 
             if not failed:
                 record(conn, run_id, repo, workflow, branch, None, "no_failed_job")
@@ -161,8 +175,8 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                 except Exception as exc:
                     print(f"[agent] console Jenkins impossible (job {job} build {number}) : {exc}",
                           file=sys.stderr)
-                    if build_status(conn, key) is not None and not dry_run:
-                        set_build_status(conn, key, notify_failure(conn, "jenkins", key))
+                    if not dry_run:
+                        _build_unreadable(conn, key, base, job, number)
                     continue
                 cleaned, n_redacted = sanitize(raw, MAX_CHARS)
 

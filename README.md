@@ -54,6 +54,7 @@ un modele local et notifie Slack (cause, confiance, correctif). Idempotent via u
 un run est traite une seule fois. Si Slack est en panne, l'alerte (`notify_error`) est reprise aux
 passages suivants, 5 essais au plus, puis marquee `notify_failed`. Pour lister les runs GitHub
 dont l'alerte n'est jamais partie : `python -m pipeline_doctor journal --status notify_failed`.
+Un log illisible suit la meme regle (`log_error`, puis `log_failed`) et ne bloque pas les autres runs.
 
 - Lancer : `PD_REPO=... GITHUB_TOKEN=... python -m pipeline_doctor.agent --once` (ou `--interval 300`).
 - Voir [deploy/](deploy/) (systemd + cron) et [ADR-0003](docs/adr/0003-agent-auto-heberge.md).
