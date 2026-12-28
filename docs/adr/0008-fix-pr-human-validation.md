@@ -69,7 +69,10 @@ repository, so the threat model changes:
      `.gitmodules`, `.gitattributes`, `.pre-commit-config.yaml`;
    - output: ≤ 3 files, ≤ 40 changed lines, `redact()` finds 0 secrets in the patched files and
      in the diff, no `[REDACTED` placeholder, no bypass pattern (`UNSAFE_FIX`, moved to `rules.py`) in added
-     lines;
+     lines, no install script added or changed (npm `preinstall`, `install`, `postinstall`, `prepare`
+     and equivalents), no new command that hands downloaded content to an interpreter. The last two
+     apply to every editable file. They are pattern-based: they narrow what reaches the reviewer
+     and do not replace the review;
    - volume: ≤ 1 open fix PR per base branch (`pr` mode, checked against GitHub),
      ≤ `PD_FIX_MAX_PER_DAY` (default 3) proposals per repository per 24 h (both modes).
 6. **Draft only, never merged by the agent.** The PR is opened with `draft: true`; if GitHub

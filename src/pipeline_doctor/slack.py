@@ -1,6 +1,9 @@
 """Notification Slack : construction du payload (Block Kit) et envoi via webhook.
 
 stdlib uniquement. On n'envoie que du texte deja nettoye par le sanitizer.
+
+Log, diagnostic, noms de branche, de job et de depot sont des textes non fiables : ils passent
+par `escape`, et seuls les liens construits par `_link` sont interpretes par Slack.
 """
 import json
 import urllib.request
@@ -8,6 +11,44 @@ import urllib.request
 # Slack plafonne chaque champ texte de block a 3000 caracteres. On garde de la
 # marge pour les fences ``` et le texte d'en-tete.
 MAX_BLOCK_CHARS = 2800
+MAX_FIELD_CHARS = 1500      # limite Slack : 2000 par champ de section
+MAX_HEADER_CHARS = 100      # limite Slack : 150 pour un en-tete
+MAX_EVIDENCE_CHARS = 500    # 5 preuves au plus dans un bloc
+
+# Caracteres de controle de Slack, plus l'accent grave (il fermerait un bloc de code).
+# Un seul passage caractere par caractere : pas de double remplacement possible.
+# https://docs.slack.dev/messaging/formatting-message-text/#escaping-text
+_ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", "`": "\u02cb"}
+
+
+def escape(text, limit: int = MAX_BLOCK_CHARS, tail: bool = False) -> str:
+    """Texte non fiable -> texte inerte, `limit` caracteres au plus une fois echappe.
+
+    Garde le debut, ou la fin si `tail`. Ne coupe jamais une entite en deux.
+    """
+    text = str(text)
+    kept, size = [], 0
+    for char in (reversed(text) if tail else text):
+        char = _ESCAPES.get(char, char)
+        size += len(char)
+        if size > limit:
+            break
+        kept.append(char)
+    return "".join(reversed(kept) if tail else kept)
+
+
+def _mrkdwn(text: str) -> dict:
+    # verbatim : Slack ne transforme pas lui-meme le texte brut en liens ou en mentions.
+    return {"type": "mrkdwn", "text": text, "verbatim": True}
+
+
+def _header(title: str, repo) -> dict:
+    return {"type": "header",
+            "text": {"type": "plain_text", "text": f"{title} : {escape(repo, MAX_HEADER_CHARS)}"}}
+
+
+def _link(url, label) -> str:
+    return f"<{escape(url).replace('|', '%7C')}|{escape(label)}>"
 
 
 def build_payload(repo, run_name, branch, run_id, run_url, n_redacted, sanitized):
@@ -16,29 +57,26 @@ def build_payload(repo, run_name, branch, run_id, run_url, n_redacted, sanitized
     `sanitized` est le log deja nettoye ; on ne garde que la fin, la ou se
     trouve l'erreur, pour tenir dans un seul bloc Slack.
     """
-    excerpt = sanitized[-MAX_BLOCK_CHARS:]
+    excerpt = escape(sanitized, tail=True)
     return {
         "blocks": [
-            {
-                "type": "header",
-                "text": {"type": "plain_text", "text": f"\U0001F534 CI en echec : {repo}"},
-            },
+            _header("\U0001F534 CI en echec", repo),
             {
                 "type": "section",
                 "fields": [
-                    {"type": "mrkdwn", "text": f"*Workflow*\n{run_name}"},
-                    {"type": "mrkdwn", "text": f"*Branche*\n{branch}"},
-                    {"type": "mrkdwn", "text": f"*Secrets masques*\n{n_redacted}"},
-                    {"type": "mrkdwn", "text": f"*Run*\n<{run_url}|#{run_id}>"},
+                    _mrkdwn(f"*Workflow*\n{escape(run_name, MAX_FIELD_CHARS)}"),
+                    _mrkdwn(f"*Branche*\n{escape(branch, MAX_FIELD_CHARS)}"),
+                    _mrkdwn(f"*Secrets masques*\n{n_redacted}"),
+                    _mrkdwn(f"*Run*\n{_link(run_url, f'#{run_id}')}"),
                 ],
             },
             {
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": "*Extrait du log (nettoye, fin du log)*"},
+                "text": _mrkdwn("*Extrait du log (nettoye, fin du log)*"),
             },
             {
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"```{excerpt}```"},
+                "text": _mrkdwn(f"```{excerpt}```"),
             },
         ]
     }
@@ -58,17 +96,14 @@ def build_diagnosis_payload(repo, run_name, branch, run_id, run_url,
     `diagnosis` peut etre None (LLM indisponible) : on l'indique sans echouer.
     """
     blocks = [
-        {
-            "type": "header",
-            "text": {"type": "plain_text", "text": f"\U0001F534 CI en echec : {repo}"},
-        },
+        _header("\U0001F534 CI en echec", repo),
         {
             "type": "section",
             "fields": [
-                {"type": "mrkdwn", "text": f"*Workflow*\n{run_name}"},
-                {"type": "mrkdwn", "text": f"*Branche*\n{branch}"},
-                {"type": "mrkdwn", "text": f"*Secrets masques*\n{n_redacted}"},
-                {"type": "mrkdwn", "text": f"*Run*\n<{run_url}|#{run_id}>"},
+                _mrkdwn(f"*Workflow*\n{escape(run_name, MAX_FIELD_CHARS)}"),
+                _mrkdwn(f"*Branche*\n{escape(branch, MAX_FIELD_CHARS)}"),
+                _mrkdwn(f"*Secrets masques*\n{n_redacted}"),
+                _mrkdwn(f"*Run*\n{_link(run_url, f'#{run_id}')}"),
             ],
         },
     ]
@@ -76,37 +111,36 @@ def build_diagnosis_payload(repo, run_name, branch, run_id, run_url,
     if diagnosis:
         blocks.append({
             "type": "section",
-            "text": {"type": "mrkdwn", "text":
-                f"*Diagnostic ({_confidence_pct(diagnosis)})*\n{diagnosis.get('cause', '-')}"},
+            "text": _mrkdwn(f"*Diagnostic ({_confidence_pct(diagnosis)})*\n"
+                            f"{escape(diagnosis.get('cause', '-'))}"),
         })
         fix = diagnosis.get("fix")
         if fix:
             blocks.append({
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"*Correctif suggere*\n{fix}"},
+                "text": _mrkdwn(f"*Correctif suggere*\n{escape(fix)}"),
             })
         evidence = diagnosis.get("evidence") or []
         if evidence:
-            lines = "\n".join(f"> {e}" for e in evidence[:5])
+            lines = "\n".join(f"> {escape(e, MAX_EVIDENCE_CHARS)}" for e in evidence[:5])
             blocks.append({
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"*Preuves*\n{lines}"},
+                "text": _mrkdwn(f"*Preuves*\n{lines}"),
             })
     else:
         blocks.append({
             "type": "section",
-            "text": {"type": "mrkdwn",
-                "text": "*Diagnostic indisponible* (Ollama injoignable ou reponse invalide)"},
+            "text": _mrkdwn("*Diagnostic indisponible* (Ollama injoignable ou reponse invalide)"),
         })
 
-    excerpt = sanitized[-MAX_BLOCK_CHARS:]
+    excerpt = escape(sanitized, tail=True)
     blocks.append({
         "type": "section",
-        "text": {"type": "mrkdwn", "text": "*Extrait du log (nettoye, fin du log)*"},
+        "text": _mrkdwn("*Extrait du log (nettoye, fin du log)*"),
     })
     blocks.append({
         "type": "section",
-        "text": {"type": "mrkdwn", "text": f"```{excerpt}```"},
+        "text": _mrkdwn(f"```{excerpt}```"),
     })
     return {"blocks": blocks}
 
@@ -118,33 +152,29 @@ def build_fix_payload(repo, run_id, run_url, status, reason, summary, diff, pr_u
     journalisees sans notification.
     """
     blocks = [
-        {
-            "type": "header",
-            "text": {"type": "plain_text",
-                     "text": f"\U0001F6E0\uFE0F Correctif propose : {repo}"},
-        },
+        _header("\U0001F6E0\uFE0F Correctif propose", repo),
         {
             "type": "section",
             "fields": [
-                {"type": "mrkdwn", "text": f"*Run*\n<{run_url}|#{run_id}>"},
-                {"type": "mrkdwn", "text": f"*Statut*\n{status}"},
+                _mrkdwn(f"*Run*\n{_link(run_url, f'#{run_id}')}"),
+                _mrkdwn(f"*Statut*\n{status}"),
             ],
         },
     ]
     if summary:
         blocks.append({
             "type": "section",
-            "text": {"type": "mrkdwn", "text": f"*Resume*\n{summary}"},
+            "text": _mrkdwn(f"*Resume*\n{escape(summary)}"),
         })
     if diff:
         blocks.append({
             "type": "section",
-            "text": {"type": "mrkdwn", "text": f"```{diff[:MAX_BLOCK_CHARS]}```"},
+            "text": _mrkdwn(f"```{escape(diff)}```"),
         })
     if pr_url:
         blocks.append({
             "type": "section",
-            "text": {"type": "mrkdwn", "text": f"*Pull request*\n<{pr_url}|{pr_url}>"},
+            "text": _mrkdwn(f"*Pull request*\n{_link(pr_url, pr_url)}"),
         })
     return {"blocks": blocks}
 

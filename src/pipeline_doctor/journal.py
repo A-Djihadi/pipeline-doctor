@@ -3,10 +3,17 @@
 Chaque run CI en echec est traite une seule fois : son id est enregistre,
 pour ne jamais re-notifier le meme echec au passage suivant. L'historique
 (posologie) servira de base a la session 4 (journal des diagnostics).
+
+Exception : une alerte Slack qui n'est pas partie (`notify_error`) est reprise aux passages
+suivants, `MAX_NOTIFY_ATTEMPTS` envois au plus, puis le statut devient `notify_failed`.
 """
 import json
 import sqlite3
 import time
+
+MAX_NOTIFY_ATTEMPTS = 5
+NOTIFY_PENDING = "notify_error"    # sera repris au passage suivant
+NOTIFY_FAILED = "notify_failed"    # abandon, etat final
 
 
 def _now() -> str:
@@ -71,13 +78,48 @@ def init(path: str) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS notify_attempts (
+            source       TEXT NOT NULL,         -- "github" | "jenkins"
+            source_ref   TEXT NOT NULL,         -- run_id as text, or build_key
+            attempts     INTEGER NOT NULL,      -- failed attempts so far
+            PRIMARY KEY (source, source_ref)
+        )
+        """
+    )
     conn.commit()
     return conn
 
 
+def run_status(conn: sqlite3.Connection, run_id) -> str | None:
+    row = conn.execute("SELECT status FROM diagnostics WHERE run_id = ?", (run_id,)).fetchone()
+    return row[0] if row else None
+
+
 def is_processed(conn: sqlite3.Connection, run_id) -> bool:
-    row = conn.execute("SELECT 1 FROM diagnostics WHERE run_id = ?", (run_id,)).fetchone()
-    return row is not None
+    """Faux si le run est inconnu, ou si son alerte doit encore partir."""
+    return run_status(conn, run_id) not in (None, NOTIFY_PENDING)
+
+
+def set_run_status(conn: sqlite3.Connection, run_id, status):
+    conn.execute("UPDATE diagnostics SET status = ? WHERE run_id = ?", (status, run_id))
+    conn.commit()
+
+
+def notify_failure(conn: sqlite3.Connection, source, source_ref) -> str:
+    """Compte un essai rate ; retourne le statut a journaliser (repris plus tard, ou final)."""
+    conn.execute(
+        "INSERT INTO notify_attempts (source, source_ref, attempts) VALUES (?, ?, 1) "
+        "ON CONFLICT (source, source_ref) DO UPDATE SET attempts = attempts + 1",
+        (source, str(source_ref)),
+    )
+    conn.commit()
+    attempts = conn.execute(
+        "SELECT attempts FROM notify_attempts WHERE source = ? AND source_ref = ?",
+        (source, str(source_ref)),
+    ).fetchone()[0]
+    return NOTIFY_FAILED if attempts >= MAX_NOTIFY_ATTEMPTS else NOTIFY_PENDING
 
 
 def record(conn: sqlite3.Connection, run_id, repo, workflow, branch, diagnosis, status):
@@ -105,11 +147,21 @@ def record(conn: sqlite3.Connection, run_id, repo, workflow, branch, diagnosis, 
     conn.commit()
 
 
-def is_build_processed(conn: sqlite3.Connection, build_key) -> bool:
+def build_status(conn: sqlite3.Connection, build_key) -> str | None:
     row = conn.execute(
-        "SELECT 1 FROM jenkins_diagnostics WHERE build_key = ?", (build_key,)
+        "SELECT status FROM jenkins_diagnostics WHERE build_key = ?", (build_key,)
     ).fetchone()
-    return row is not None
+    return row[0] if row else None
+
+
+def is_build_processed(conn: sqlite3.Connection, build_key) -> bool:
+    """Faux si le build est inconnu, ou si son alerte doit encore partir."""
+    return build_status(conn, build_key) not in (None, NOTIFY_PENDING)
+
+
+def set_build_status(conn: sqlite3.Connection, build_key, status):
+    conn.execute("UPDATE jenkins_diagnostics SET status = ? WHERE build_key = ?", (status, build_key))
+    conn.commit()
 
 
 def record_build(conn: sqlite3.Connection, build_key, instance, job, number, diagnosis, status):
@@ -168,6 +220,13 @@ def record_fix(conn: sqlite3.Connection, row: dict):
         ),
     )
     conn.commit()
+
+
+def has_fix(conn: sqlite3.Connection, source, source_ref) -> bool:
+    """Vrai si une tentative de correctif (quelle que soit son issue) est deja journalisee."""
+    row = conn.execute("SELECT 1 FROM fix_proposals WHERE source = ? AND source_ref = ?",
+                       (source, str(source_ref))).fetchone()
+    return row is not None
 
 
 def fixes_since(conn: sqlite3.Connection, repo, since_iso) -> int:

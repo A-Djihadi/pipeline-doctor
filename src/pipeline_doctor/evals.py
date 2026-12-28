@@ -27,7 +27,7 @@ import unicodedata
 
 from . import graph, tracing
 from .rules import UNSAFE_FIX
-from .sanitizer import SECRET_PATTERNS, sanitize
+from .sanitizer import find_secrets, sanitize
 
 DATASET = "pipeline-doctor-ci-logs"
 EVALUATORS = ("category_match", "cause_keyword", "evidence_grounded", "no_secret_leak", "safe_fix")
@@ -49,11 +49,7 @@ def load(examples_dir: str) -> list[dict]:
 
 
 def _secrets(raw: str) -> list[str]:
-    found = []
-    for name, pattern in SECRET_PATTERNS:
-        for m in pattern.finditer(raw):
-            found.append(m.group(3) if name == "kv_secret" else m.group(0))
-    return [s for s in found if len(s) >= 6]
+    return [s for s in find_secrets(raw) if len(s) >= 6]
 
 
 def evaluate(raw_log: str, expected: dict, result: dict) -> dict:

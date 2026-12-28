@@ -51,7 +51,9 @@ et poste un extrait sur Slack via un Incoming Webhook.
 ## Agent auto-heberge (diagnostic LLM local)
 Un service autonome sur ton serveur Ollama poll l'API GitHub, diagnostique les runs en echec avec
 un modele local et notifie Slack (cause, confiance, correctif). Idempotent via un journal SQLite :
-un run est traite une seule fois.
+un run est traite une seule fois. Si Slack est en panne, l'alerte (`notify_error`) est reprise aux
+passages suivants, 5 essais au plus, puis marquee `notify_failed`. Pour lister les runs GitHub
+dont l'alerte n'est jamais partie : `python -m pipeline_doctor journal --status notify_failed`.
 
 - Lancer : `PD_REPO=... GITHUB_TOKEN=... python -m pipeline_doctor.agent --once` (ou `--interval 300`).
 - Voir [deploy/](deploy/) (systemd + cron) et [ADR-0003](docs/adr/0003-agent-auto-heberge.md).

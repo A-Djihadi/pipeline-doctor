@@ -19,8 +19,9 @@ Variables d'environnement :
 
 Politique d'idempotence : un run (GitHub) ou un build (Jenkins) est traite une seule
 fois (journal). Si le diagnostic LLM echoue, on notifie quand meme avec « diagnostic
-indisponible » et on journalise `llm_error` ; si l'envoi Slack echoue, statut
-`notify_error`. Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
+indisponible » et on journalise `llm_error`. Si l'envoi Slack echoue, statut
+`notify_error` : le run est repris aux passages suivants, puis `notify_failed` (final) apres
+`journal.MAX_NOTIFY_ATTEMPTS` essais. Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
 """
 import argparse
 import json
@@ -31,8 +32,9 @@ import time
 from .github import failed_job_ids, job_log, list_jobs, list_runs, run_url
 from .jenkins import JenkinsError, build_url, check_base_url, console_log, list_failed_builds
 from .fixflow import FixSettings, run_fix
+from .journal import build_status, has_fix, is_build_processed, is_processed, notify_failure
 from .journal import init as init_journal
-from .journal import is_build_processed, is_processed, record, record_build
+from .journal import record, record_build, run_status, set_build_status, set_run_status
 from .llm import ask_ollama
 from .sanitizer import sanitize
 from .slack import build_diagnosis_payload, send
@@ -78,8 +80,18 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
             if is_processed(conn, run_id):
                 continue
 
-            jobs = list_jobs(repo, str(run_id), token)
-            failed = failed_job_ids(jobs)
+            try:
+                failed = failed_job_ids(list_jobs(repo, str(run_id), token))
+                raw = "\n\n".join(job_log(repo, str(jid), token) for jid in failed)
+            except Exception as exc:
+                if run_status(conn, run_id) is None:
+                    raise
+                # Reprise d'une alerte : un log devenu illisible compte comme un essai et ne
+                # bloque pas les autres runs.
+                print(f"[agent] reprise impossible (run {run_id}) : {exc}", file=sys.stderr)
+                if not dry_run:
+                    set_run_status(conn, run_id, notify_failure(conn, "github", run_id))
+                continue
             branch = run.get("head_branch") or "-"
 
             if not failed:
@@ -87,7 +99,6 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
                 print(f"[agent] run {run_id} : aucun job en echec, marque.", file=sys.stderr)
                 continue
 
-            raw = "\n\n".join(job_log(repo, str(jid), token) for jid in failed)
             cleaned, n_redacted = sanitize(raw, MAX_CHARS)
 
             diagnosis, status, source = _diagnose(
@@ -109,7 +120,7 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
                         send(webhook, payload)
                     except Exception as exc:
                         print(f"[agent] envoi Slack impossible (run {run_id}) : {exc}", file=sys.stderr)
-                        status = "notify_error"
+                        status = notify_failure(conn, "github", run_id)
                 else:
                     print("SLACK_WEBHOOK_URL absent : notification ignoree.", file=sys.stderr)
 
@@ -117,7 +128,8 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
                 processed += 1
                 print(f"[agent] run {run_id} traite (status={status}).", file=sys.stderr)
 
-            if fix is not None:
+            # A la reprise d'une alerte, le correctif a deja ete tente : pas de seconde proposition.
+            if fix is not None and not has_fix(conn, "github", run_id):
                 try:
                     run_fix(conn, repo, run, diagnosis, source, cleaned, fix, webhook, dry_run)
                 except Exception as exc:
@@ -149,6 +161,8 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                 except Exception as exc:
                     print(f"[agent] console Jenkins impossible (job {job} build {number}) : {exc}",
                           file=sys.stderr)
+                    if build_status(conn, key) is not None and not dry_run:
+                        set_build_status(conn, key, notify_failure(conn, "jenkins", key))
                     continue
                 cleaned, n_redacted = sanitize(raw, MAX_CHARS)
 
@@ -173,7 +187,7 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                     except Exception as exc:
                         print(f"[agent] envoi Slack impossible (job {job} build {number}) : {exc}",
                               file=sys.stderr)
-                        status = "notify_error"
+                        status = notify_failure(conn, "jenkins", key)
                 else:
                     print("SLACK_WEBHOOK_URL absent : notification ignoree.", file=sys.stderr)
 

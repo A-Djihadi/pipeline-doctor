@@ -23,6 +23,13 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) - versionnage 
 - Documentation : schema d'architecture, ADR-0001.
 
 ### Security
+- Sanitizer : temps de nettoyage lineaire quel que soit le contenu du log. Un log particulier pouvait occuper l'agent tres longtemps et l'empecher de traiter les autres builds.
+- Sanitizer : six formes de secrets supplementaires masquees (jetons GitHub *fine-grained*, GitLab et npm, valeurs JSON, options de ligne de commande, en-tete `Authorization: Basic`).
+- Slack : les textes venus du log, du modele ou des noms de branche, de job et de depot sont echappes et bornes ; seuls les liens construits par l'agent sont cliquables.
+- Correctifs proposes : refus de tout script d'installation ajoute ou modifie (`install_script`) et de toute commande qui donne un telechargement a un interpreteur (`remote_script`), dans tous les fichiers editables.
+- Agent : une alerte que Slack n'a pas acceptee (`notify_error`) est reprise aux passages suivants, 5 essais au plus, puis marquee `notify_failed`. Nouvelle table `notify_attempts` ; une base existante s'ouvre sans migration.
+- Deploiement : compte dedie a la place de root, fichier de secrets lisible par ce compte seul, variables bien transmises a l'agent dans les commandes documentees (`set -a`), journal dans `/var/lib/pipeline-doctor`.
+- Service systemd isole (`ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, appels systeme filtres) ; exposition `systemd-analyze security` de 9.0 a 1.2. Le journal passe par `StateDirectory=`.
 - Le log brut ne transite plus par l'etat du graphe (contexte d'execution LangGraph) : il n'apparait plus en entree des spans Langfuse, meme sans le `mask`.
 - `evals --langfuse` pousse dans le dataset un log nettoye par le sanitizer (le `mask` ne couvre pas les datasets) ; le log brut reste local pour l'execution et l'evaluateur `no_secret_leak`.
 

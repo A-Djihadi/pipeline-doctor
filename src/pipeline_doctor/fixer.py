@@ -304,6 +304,17 @@ def guard(original: dict[str, str], patched: dict[str, str], diff: str) -> None:
         if rules.UNSAFE_FIX.search(line):
             raise FixRejected("rejected", "unsafe_fix")
 
+    # On compare les textes complets, pas les seules lignes ajoutees : une commande peut etre
+    # a cheval sur une ligne ancienne et une nouvelle. Ce qui existait deja ne bloque pas.
+    for p in changed:
+        before, after = original.get(p, ""), patched[p]
+        as_json = rules.is_json(before) and rules.is_json(after)
+        if (rules.install_scripts(p, after, as_json=as_json)
+                - rules.install_scripts(p, before, as_json=as_json)):
+            raise FixRejected("rejected", "install_script")
+        if rules.remote_scripts(after) - rules.remote_scripts(before):
+            raise FixRejected("rejected", "remote_script")
+
 
 # ---------------------------------------------------------------- eligibilite
 
