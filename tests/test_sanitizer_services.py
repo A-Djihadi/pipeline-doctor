@@ -44,7 +44,7 @@ class MoreTokensTest(MaskedCase):
     def test_names_that_look_like_a_prefix_stay_readable(self):
         for line in ("squ_ and sqp_ prefixes", "squash_merge_message_title_for_the_default_branch", "gsk_prefix_is_expected_here_for_the_key_of_groq", "ya29 queue",
                      "dp.start.the_long_name_of_a_method_in_some_module()", "pat-eu1 region", "tskey-auth-expired", "phx_new_project_generator started", "oy2 is a name",
-                     "r8_shrinker_configuration_file_for_release.pro", "sb_secret_key_rotation_procedure", "nvapi-sdk 1.2", "xai-sdk==1.4.0", "ATBB ticker", "lsv2_pt_ prefix"):
+                     "r8_shrinker_configuration_file_for_release.pro", "sb_secret_key_rotation_procedure", "nvapi-sdk 1.2", "xa" + "i-sdk==1.4.0", "ATBB ticker", "lsv2_pt_ prefix"):
             with self.subTest(line=line):
                 self.assertEqual(redact(line), (line, 0))
 

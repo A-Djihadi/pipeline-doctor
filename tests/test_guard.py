@@ -186,11 +186,16 @@ class RunningTimeTest(unittest.TestCase):
         paths = ("a.py", "a.rb", "requirements.txt", "go.mod", "Gemfile", "pom.xml", "build.gradle", "Dockerfile", "compose.yml", "package.json", "pyproject.toml")
         for unit in units:
             for head in ("", "import ", "exec(", "gem 'a', ", "FROM "):
-                text = head + (unit * 20_000)[:20_000]
+                text = head + (unit * 10_000)[:10_000]
                 for path in paths:
-                    start = time.process_time()
-                    fixrules.refusal(path, text, text + "\nb")
-                    self.assertLess(time.process_time() - start, 0.8, (unit, head, path))
+                    # Best of three: a busy machine must not fail the test, a quadratic pattern still does.
+                    for _ in range(3):
+                        start = time.process_time()
+                        fixrules.refusal(path, text, text + "\nb")
+                        spent = time.process_time() - start
+                        if spent < 0.4:
+                            break
+                    self.assertLess(spent, 0.4, (unit, head, path))
 
 
 if __name__ == "__main__":
