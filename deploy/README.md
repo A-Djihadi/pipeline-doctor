@@ -101,7 +101,7 @@ sudo -u pipeline-doctor env PYTHONPATH=src python3 -m pipeline_doctor journal \
 ### Installation existante
 
 Creer le compte et le dossier (section 1), arreter l'agent, puis deplacer la base **avant** de le
-relancer. Avec une base vide, il renverrait une alerte pour chaque echec recent.
+relancer. Avec une base vide, il renverrait une alerte pour chaque echec des 10 derniers builds.
 
 ```bash
 sudo install -m 600 -o pipeline-doctor -g pipeline-doctor \
@@ -122,6 +122,9 @@ PD_JENKINS_JOBS=team/app/main
 PD_JENKINS_USER=pd-readonly
 PD_JENKINS_TOKEN=<api-token>
 ```
+
+Jenkins ne liste que les 100 derniers builds d'un job. Si un job en lance plus de 100 pendant un arret de
+l'agent, les echecs les plus anciens ne sont pas annonces.
 
 L'agent ne fait que des `GET` (liste des builds, `consoleText`) ; il ne declenche, n'annule ni ne
 configure jamais rien.

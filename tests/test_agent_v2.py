@@ -180,7 +180,7 @@ class PollJenkinsOnceTest(unittest.TestCase):
         conn.close()
 
     def test_one_job_error_does_not_block_other_jobs(self):
-        def fake_list(base, job, user, token, per_job=10):
+        def fake_list(base, job, user, token, per_job=10, since=0):
             if job == "a":
                 raise agent.JenkinsError("refused")
             return [7]

@@ -106,8 +106,32 @@ def init(path: str) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS watched_builds (
+            source  TEXT NOT NULL,         -- "github" | "jenkins"
+            scope   TEXT NOT NULL,         -- repo, or Jenkins base URL
+            name    TEXT NOT NULL,         -- workflow, or job path
+            ignored INTEGER NOT NULL,      -- builds up to this number are older than the first pass
+            PRIMARY KEY (source, scope, name)
+        )
+        """
+    )
     conn.commit()
     return conn
+
+
+def ignored_until(conn: sqlite3.Connection, source, scope, name) -> int | None:
+    """Dernier build trop ancien pour etre annonce. None : aucun passage complet jusqu'ici."""
+    row = conn.execute("SELECT ignored FROM watched_builds WHERE source = ? AND scope = ? AND name = ?",
+                       (source, scope, name)).fetchone()
+    return row[0] if row else None
+
+
+def end_first_pass(conn: sqlite3.Connection, source, scope, name, ignored):
+    """Sans effet aux passages suivants."""
+    conn.execute("INSERT OR IGNORE INTO watched_builds VALUES (?, ?, ?, ?)", (source, scope, name, ignored))
+    conn.commit()
 
 
 def _is_final(conn: sqlite3.Connection, table, key, ref) -> bool:

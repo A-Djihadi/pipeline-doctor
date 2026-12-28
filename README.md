@@ -58,6 +58,11 @@ base et repart au passage suivant, sans relire le log ni redemander un diagnosti
 Un log illisible (`log_error`) est relu pendant 2 heures, puis l'alerte part sans diagnostic, avec le
 lien du build (`log_failed`). Il ne bloque pas les autres runs.
 
+Chaque passage lit tous les echecs des dernieres 24 heures : un arret de l'agent ou une panne de l'API plus
+court que cela ne fait perdre aucune alerte. Au tout premier passage, seuls les echecs des 10 derniers builds
+sont annonces. Jenkins ne liste que les 100 derniers builds d'un job : au-dela de 100 builds pendant un arret,
+les plus anciens ne sont pas vus.
+
 - Lancer : `PD_REPO=... GITHUB_TOKEN=... python -m pipeline_doctor.agent --once` (ou `--interval 300`).
 - Voir [deploy/](deploy/) (systemd + cron) et [ADR-0003](docs/adr/0003-agent-auto-heberge.md).
 

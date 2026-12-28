@@ -71,7 +71,7 @@ class ListFailedBuildsTest(unittest.TestCase):
         self.assertEqual(out, [5, 4])
         self.assertEqual(
             self.req.full_url,
-            "https://j/job/app/api/json?tree=builds[number,result,building]",
+            "https://j/job/app/api/json?tree=builds[number,result,building,timestamp,duration]",
         )
 
     def test_per_job_examines_only_newest(self):

@@ -7,7 +7,7 @@ import base64
 import json
 import os
 import urllib.request
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 API_URL = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 
@@ -50,10 +50,24 @@ def list_jobs(repo: str, run_id: str, token: str) -> list[dict]:
     return json.loads(_request(url, token)).get("jobs", [])
 
 
-def list_runs(repo: str, workflow: str, token: str, per_page: int = 10) -> list[dict]:
-    """Derniers runs d'un workflow (workflow = nom de fichier, ex. ci.yml)."""
-    url = f"{API_URL}/repos/{repo}/actions/workflows/{workflow}/runs?per_page={per_page}"
-    return json.loads(_request(url, token)).get("workflow_runs", [])
+def list_runs(repo: str, workflow: str, token: str, per_page: int = 10, since: str | None = None) -> list[dict]:
+    """Derniers runs d'un workflow (workflow = nom de fichier, ex. ci.yml).
+
+    Avec `since` (date ISO) : tous les runs en echec crees depuis, page par page. GitHub s'arrete a
+    1000 resultats :
+    https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#list-workflow-runs-for-a-workflow
+    """
+    url = f"{API_URL}/repos/{repo}/actions/workflows/{workflow}/runs"
+    if since is None:
+        return json.loads(_request(f"{url}?per_page={per_page}", token)).get("workflow_runs", [])
+    runs: list[dict] = []
+    for page in range(1, 11):
+        query = urlencode({"status": "failure", "created": f">={since}", "per_page": 100, "page": page})
+        found = json.loads(_request(f"{url}?{query}", token)).get("workflow_runs", [])
+        runs += found
+        if len(found) < 100:
+            break
+    return runs
 
 
 def job_log(repo: str, job_id: str, token: str) -> str:

@@ -15,7 +15,11 @@ Variables d'environnement :
     PD_SOURCES     "github" (defaut), "jenkins", ou "github,jenkins"
     PD_JENKINS_URL / PD_JENKINS_JOBS / PD_JENKINS_USER / PD_JENKINS_TOKEN
                    (requis si "jenkins" est active ; voir .env.example)
-    PD_JENKINS_PER_JOB / PD_JENKINS_MAX_LOG_BYTES (defauts 10 / 2 MiB)
+    PD_JENKINS_PER_JOB / PD_JENKINS_MAX_LOG_BYTES (defauts 10 / 2 MiB ; le premier : nombre de
+                   builds lus au tout premier passage)
+
+Builds lus : tous les echecs des dernieres 24 heures. Au tout premier passage d'un workflow ou d'un
+job, seulement ceux des 10 derniers builds ; les plus anciens ne sont jamais annonces.
 
 Politique d'idempotence : un run (GitHub) ou un build (Jenkins) est traite une seule
 fois (journal). Si le diagnostic LLM echoue, on notifie quand meme avec « diagnostic
@@ -34,10 +38,11 @@ import time
 from dataclasses import dataclass
 
 from .github import failed_job_ids, job_log, list_jobs, list_runs, run_url
-from .jenkins import JenkinsError, build_url, check_base_url, console_log, list_failed_builds
+from .jenkins import LISTED_BUILDS, JenkinsError, build_url, check_base_url, console_log, list_failed_builds
 from .fixflow import FixSettings, run_fix
 from .journal import LOG_FAILED, LOG_PENDING, NOTIFY_DEADLINE, NOTIFY_FAILED, NOTIFY_PENDING
 from .journal import due_logs, forget_pending, log_failure, message_failure, pending_messages, queue_message
+from .journal import end_first_pass, ignored_until
 from .journal import has_fix, is_build_processed, is_pending, is_processed, record, record_build, set_status
 from .journal import init as init_journal
 from .llm import ask_ollama, normalize_diagnosis
@@ -45,6 +50,7 @@ from .sanitizer import sanitize
 from .slack import build_diagnosis_payload, build_unreadable_payload, send
 
 MAX_CHARS = 12000
+WINDOW = 24 * 3600    # chaque passage lit tous les echecs de cette duree
 KNOWN_SOURCES = ("github", "jenkins")
 
 
@@ -108,6 +114,20 @@ def _jenkins_build(base, job, number) -> _Build:
     key = build_url(base, job, number)
     return _Build("jenkins", base, key, f"jenkins:{job}", "Jenkins", "-", number, key,
                   {"job": job, "number": number})
+
+
+def _new_failures(conn, source, scope, name, last_day, latest, number=lambda build: build):
+    """Echecs a examiner, et numero du dernier build trop ancien pour etre annonce.
+
+    `last_day` et `latest` lisent les echecs des dernieres 24 heures et les derniers builds.
+    """
+    ignored = ignored_until(conn, source, scope, name)
+    recent = last_day()
+    if ignored is not None:
+        return [build for build in recent if number(build) > ignored], ignored
+    # Premier passage. `latest` est lu en second : un build qui finit entre les deux n'est pas perdu.
+    builds = latest()
+    return builds, max({number(build) for build in recent} - {number(build) for build in builds}, default=0)
 
 
 def _resend(conn, source, scope, webhook) -> int:
@@ -218,12 +238,18 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
             processed += _resend(conn, "github", repo, webhook)
             for pending in due_logs(conn, "github", repo):
                 processed += handle(pending.build["run"], pending.build["workflow"])
-        for run in list_runs(repo, workflow, token):
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - WINDOW))
+        runs, ignored = _new_failures(conn, "github", repo, workflow,
+                                      lambda: list_runs(repo, workflow, token, since=since),
+                                      lambda: list_runs(repo, workflow, token), lambda run: run["id"])
+        for run in runs:
             if run.get("conclusion") != "failure":
                 continue
             if is_processed(conn, run["id"]) or is_pending(conn, "github", run["id"]):
                 continue
             processed += handle(run, workflow)
+        if not dry_run:
+            end_first_pass(conn, "github", repo, workflow, ignored)
     finally:
         conn.close()
     return processed
@@ -248,7 +274,10 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                 processed += handle(pending.build["job"], pending.build["number"])
         for job in jobs:
             try:
-                failed = list_failed_builds(base, job, user, token, per_job=per_job)
+                failed, ignored = _new_failures(
+                    conn, "jenkins", base, job,
+                    lambda: list_failed_builds(base, job, user, token, per_job=LISTED_BUILDS, since=time.time() - WINDOW),
+                    lambda: list_failed_builds(base, job, user, token, per_job=per_job))
             except Exception as exc:
                 print(f"[agent] Jenkins indisponible (job {job}) : {exc}", file=sys.stderr)
                 continue
@@ -256,6 +285,8 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                 key = build_url(base, job, number)
                 if not is_build_processed(conn, key) and not is_pending(conn, "jenkins", key):
                     processed += handle(job, number)
+            if not dry_run:
+                end_first_pass(conn, "jenkins", base, job, ignored)
     finally:
         conn.close()
     return processed
