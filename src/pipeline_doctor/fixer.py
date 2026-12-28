@@ -6,6 +6,7 @@ vivent ici, testables avec des dicts, sans dependance.
 """
 import difflib
 import fnmatch
+import math
 import re
 from dataclasses import dataclass
 
@@ -221,7 +222,9 @@ def parse_edits(obj: dict) -> tuple[list[Edit], str, float]:
     summary = " ".join(str(obj.get("summary") or "").splitlines())[:200]
     try:
         confidence = float(obj.get("confidence", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        confidence = 0.0
+    if not math.isfinite(confidence):
         confidence = 0.0
     confidence = max(0.0, min(1.0, confidence))
     return edits, summary, confidence

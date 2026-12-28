@@ -84,8 +84,8 @@ def build_payload(repo, run_name, branch, run_id, run_url, n_redacted, sanitized
 
 def _confidence_pct(diagnosis: dict) -> str:
     try:
-        return f"{int(round(float(diagnosis.get('confidence') or 0) * 100))}%"
-    except (TypeError, ValueError):
+        return f"{int(round(float(diagnosis.get('confidence')) * 100))}%"
+    except (TypeError, ValueError, OverflowError):  # absente, NaN ou infinie
         return "confiance inconnue"
 
 

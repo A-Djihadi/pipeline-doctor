@@ -37,7 +37,7 @@ from .journal import NOTIFY_PENDING, build_status, has_fix, is_build_processed, 
 from .journal import init as init_journal
 from .journal import log_failure, notify_failure
 from .journal import record, record_build, run_status, set_build_status, set_run_status
-from .llm import ask_ollama
+from .llm import ask_ollama, normalize_diagnosis
 from .sanitizer import sanitize
 from .slack import build_diagnosis_payload, send
 
@@ -53,20 +53,22 @@ def _diagnose(raw, cleaned, session_id, metadata):
     diagnosis = None
     status = "diagnosed"
     source = ""
-    if os.environ.get("PD_ENGINE") == "graph":
+    graph_engine = os.environ.get("PD_ENGINE") == "graph"
+    if graph_engine:
         from .graph import run as run_graph  # extra optionnel
-        result = run_graph(raw, session_id=session_id, metadata=metadata)
-        diagnosis = result.get("diagnosis")
-        source = result.get("source") or ""
-        if source == "rules":
-            status = "rules_fallback"
-    else:
-        try:
-            diagnosis = ask_ollama(cleaned)
+    try:
+        if graph_engine:
+            result = run_graph(raw, session_id=session_id, metadata=metadata)
+            diagnosis = normalize_diagnosis(result.get("diagnosis"))
+            source = result.get("source") or ""
+            if source == "rules":
+                status = "rules_fallback"
+        else:
+            diagnosis = normalize_diagnosis(ask_ollama(cleaned))
             source = "llm"
-        except Exception as exc:  # Ollama injoignable ou JSON invalide
-            print(f"[agent] diagnostic LLM impossible : {exc}", file=sys.stderr)
-            status = "llm_error"
+    except Exception as exc:  # Ollama injoignable, JSON invalide ou inattendu
+        print(f"[agent] diagnostic LLM impossible : {exc}", file=sys.stderr)
+        status = "llm_error"
     return diagnosis, status, source
 
 
@@ -101,29 +103,30 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
             branch = run.get("head_branch") or "-"
             try:
                 failed = failed_job_ids(list_jobs(repo, str(run_id), token))
+                if not failed:
+                    record(conn, run_id, repo, workflow, branch, None, "no_failed_job")
+                    print(f"[agent] run {run_id} : aucun job en echec, marque.", file=sys.stderr)
+                    continue
+
                 raw = "\n\n".join(job_log(repo, str(jid), token) for jid in failed)
+                cleaned, n_redacted = sanitize(raw, MAX_CHARS)
+
+                diagnosis, status, source = _diagnose(
+                    raw, cleaned, session_id=f"{repo}#{run_id}",
+                    metadata={"repo": repo, "run_id": run_id, "branch": branch},
+                )
+
+                payload = build_diagnosis_payload(
+                    repo, run.get("name") or "CI", branch, run_id,
+                    run_url(repo, str(run_id)), n_redacted, diagnosis, cleaned,
+                )
+            except ImportError:  # installation incomplete (mode graphe) : le run n'y est pour rien
+                raise
             except Exception as exc:
                 print(f"[agent] log illisible (run {run_id}) : {exc}", file=sys.stderr)
                 if not dry_run:
                     _run_unreadable(conn, run_id, repo, workflow, branch)
                 continue
-
-            if not failed:
-                record(conn, run_id, repo, workflow, branch, None, "no_failed_job")
-                print(f"[agent] run {run_id} : aucun job en echec, marque.", file=sys.stderr)
-                continue
-
-            cleaned, n_redacted = sanitize(raw, MAX_CHARS)
-
-            diagnosis, status, source = _diagnose(
-                raw, cleaned, session_id=f"{repo}#{run_id}",
-                metadata={"repo": repo, "run_id": run_id, "branch": branch},
-            )
-
-            payload = build_diagnosis_payload(
-                repo, run.get("name") or "CI", branch, run_id,
-                run_url(repo, str(run_id)), n_redacted, diagnosis, cleaned,
-            )
 
             if dry_run:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -172,23 +175,25 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                 try:
                     raw = console_log(base, job, number, user, token,
                                       max_tail_bytes=max_log_bytes)
+                    cleaned, n_redacted = sanitize(raw, MAX_CHARS)
+
+                    diagnosis, status, _ = _diagnose(
+                        raw, cleaned, session_id=key,
+                        metadata={"source": "jenkins", "job": job, "build": number},
+                    )
+
+                    payload = build_diagnosis_payload(
+                        f"jenkins:{job}", "Jenkins", "-", number, key,
+                        n_redacted, diagnosis, cleaned,
+                    )
+                except ImportError:  # comme pour GitHub
+                    raise
                 except Exception as exc:
                     print(f"[agent] console Jenkins impossible (job {job} build {number}) : {exc}",
                           file=sys.stderr)
                     if not dry_run:
                         _build_unreadable(conn, key, base, job, number)
                     continue
-                cleaned, n_redacted = sanitize(raw, MAX_CHARS)
-
-                diagnosis, status, _ = _diagnose(
-                    raw, cleaned, session_id=key,
-                    metadata={"source": "jenkins", "job": job, "build": number},
-                )
-
-                payload = build_diagnosis_payload(
-                    f"jenkins:{job}", "Jenkins", "-", number, key,
-                    n_redacted, diagnosis, cleaned,
-                )
 
                 if dry_run:
                     print(json.dumps(payload, ensure_ascii=False, indent=2))
