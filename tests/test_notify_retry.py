@@ -158,6 +158,25 @@ class NotifyRetryTest(RetryCase):
             agent.poll_once("other/r", "t", "ci.yml", self.db, HOOK)
         self.send.assert_not_called()
 
+    def test_agent_killed_while_recording_a_failed_alert_does_not_send_it_twice(self):
+        self.send.side_effect = OSError("down")
+        with mock.patch.object(agent, "record", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.github_pass()
+        self.send.reset_mock(side_effect=True)
+        self.github_pass()
+        self.github_pass()
+        self.assertEqual(self.statuses(), ["diagnosed"])
+        self.send.assert_called_once()
+
+    def test_agent_killed_while_recording_a_resent_alert_stays_consistent(self):
+        self._queue(101)
+        self.send.side_effect = None
+        with mock.patch.object(agent, "set_status", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.github_pass()
+        self.github_pass()
+        self.assertEqual(self.statuses(), ["diagnosed"])
+        self.assertEqual(self.ask.call_count, 1)
+
     def test_stored_message_is_already_clean(self):
         secret = "A1b2C3d4" * 4
         self.job_log.return_value = f"password={secret}\nboom"

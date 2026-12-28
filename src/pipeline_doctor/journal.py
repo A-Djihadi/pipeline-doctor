@@ -129,6 +129,8 @@ def set_status(conn: sqlite3.Connection, source, source_ref, status):
 
 
 # ---------------------------------------------------------------- alertes en attente
+# `queue_message` et `forget_pending` ne valident pas la transaction : l'ecriture du statut, juste
+# apres, valide les deux d'un coup. Un arret entre les deux ferait partir l'alerte deux fois.
 
 @dataclass(frozen=True)
 class Pending:
@@ -179,7 +181,6 @@ def queue_message(conn: sqlite3.Connection, source, source_ref, scope, build, pa
     conn.execute(
         "INSERT OR REPLACE INTO pending_alerts VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
         (source, str(source_ref), scope, json.dumps(build), json.dumps(payload), final_status, now, now))
-    conn.commit()
 
 
 def log_failure(conn: sqlite3.Connection, source, source_ref, scope, build) -> bool:
@@ -205,7 +206,6 @@ def message_failure(conn: sqlite3.Connection, source, source_ref):
 def forget_pending(conn: sqlite3.Connection, source, source_ref):
     conn.execute("DELETE FROM pending_alerts WHERE source = ? AND source_ref = ?",
                  (source, str(source_ref)))
-    conn.commit()
 
 
 def record(conn: sqlite3.Connection, run_id, repo, workflow, branch, diagnosis, status):

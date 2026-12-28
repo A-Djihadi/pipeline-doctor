@@ -41,7 +41,8 @@ _OTHER_ADDRESSES = (
     re.compile(r"/dev/(?:tcp|udp)/([^/\s\"']+)"),
 )
 _HOST_SETTING = re.compile(
-    rf"(?i)(?:host|registry|proxy|mirror|index)[\"']?[ \t]*[=:][ \t]*([\"']?)({_NAME})(?=[:/\s\"',]|\Z)")
+    rf"(?i)(?:host|registry|proxy|mirror|index|endpoint|server|ur[il]|domain|upstream|remote|address)[\"']?[ \t]*[=:][ \t]*"
+    rf"([\"']?)({_NAME})(?=[:/\s\"',}}]|\Z)(?<!\.js)(?<!\.ts)(?<!\.py)(?<!\.json)(?<!\.html)")
 _NETWORK_PROGRAMS = {"curl", "wget", "aria2c", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "nc", "ncat",
                      "netcat", "telnet", "ssh", "scp", "sftp", "rsync", "ping", "socat"}
 _HOST_WORD = re.compile(rf"(?:[^@/\s]+@)?({_NAME})(:\d+)?([:/].*)?\Z")
@@ -206,9 +207,13 @@ def _container_image(arguments: str) -> str | None:
     """Image de `docker run [options] image ...`."""
     arguments = re.sub(r"\$\([^()]*\)|`[^`]*`", "$_", arguments)
     words = iter([word.strip("\"'") for word in _WORD.findall(arguments)])
-    command = next((word for word in words if word in _CONTAINER_COMMANDS or word not in ("container", "image")), None)
-    if command not in _CONTAINER_COMMANDS:
-        return None
+    for word in words:    # options globales (`-H tcp://...`), puis la commande
+        if word in _CONTAINER_COMMANDS:
+            break
+        if word in ("-H", "-c", "-l", "--host", "--context", "--config", "--log-level"):
+            next(words, None)
+        elif not word.startswith("-") and word not in ("container", "image"):
+            return None
     for word in words:
         if not word.startswith("-"):
             return word

@@ -121,14 +121,14 @@ def _resend(conn, source, scope, webhook) -> int:
                 print(f"[agent] renvoi Slack impossible ({pending.source_ref}) : {exc}", file=sys.stderr)
                 message_failure(conn, source, pending.source_ref)
                 break
-            set_status(conn, source, pending.source_ref, pending.final_status)
             forget_pending(conn, source, pending.source_ref)
+            set_status(conn, source, pending.source_ref, pending.final_status)
             sent += 1
     for pending in pending_messages(conn, source, scope):
         if time.time() - pending.first_at >= NOTIFY_DEADLINE:
             print(f"[agent] alerte abandonnee ({pending.source_ref}).", file=sys.stderr)
-            set_status(conn, source, pending.source_ref, NOTIFY_FAILED)
             forget_pending(conn, source, pending.source_ref)
+            set_status(conn, source, pending.source_ref, NOTIFY_FAILED)
     return sent
 
 
@@ -144,9 +144,9 @@ def _deliver(conn, build, payload, diagnosis, status, webhook):
             sent, status = False, NOTIFY_PENDING
     else:
         print("SLACK_WEBHOOK_URL absent : notification ignoree.", file=sys.stderr)
-    build.save(conn, diagnosis, status)
     if sent:
         forget_pending(conn, build.source, build.ref)
+    build.save(conn, diagnosis, status)
     print(f"[agent] {build.ref} traite (status={status}).", file=sys.stderr)
 
 
@@ -159,8 +159,8 @@ def _handle(conn, build, read, metadata, webhook, dry_run):
     try:
         raw = read()
         if raw is None:
-            build.save(conn, None, "no_failed_job")
             forget_pending(conn, build.source, build.ref)
+            build.save(conn, None, "no_failed_job")
             print(f"[agent] {build.ref} : aucun job en echec, marque.", file=sys.stderr)
             return False, None, "", ""
         cleaned, n_redacted = sanitize(raw, MAX_CHARS)

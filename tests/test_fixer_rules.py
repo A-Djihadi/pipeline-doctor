@@ -25,7 +25,7 @@ class NewAddressTest(RuleCase):
             ("Gemfile", "gem 'a', git: 'https://x.example/a'"), ("pom.xml", "<url>http://x.example/maven</url>"), ("ci.sh", "git clone git@x.example:o/r.git"),
             ("ci.sh", "curl -fsS x.example/a"), ("ci.sh", "wget -q x.example"), ("ci.sh", "echo a > /dev/tcp/x.example/80"), ("ci.sh", "nc 203.0.113.7 4444"),
             ("ci.sh", "curl https://localhost.x.example/a"), ("ci.sh", "curl https://localhost@x.example/a"), ("ci.sh", "curl https://127.0.0.1.x.example/a"),
-            ("app.js", "fetch('https:\\/\\/x.example/a')"), ("app.js", "fetch('https://' + name)"), ("ci.sh", "curl https://$NAME/a"), ("notes.txt", "# see https://x.example"),
+            ("app.yml", "endpoint: x.example"), ("app.yml", "base_url: x.example/a"), ("app.yml", "db: {server: x.example}"), ("app.js", "fetch('https:\\/\\/x.example/a')"), ("app.js", "fetch('https://' + name)"), ("ci.sh", "curl https://$NAME/a"), ("notes.txt", "# see https://x.example"),
         ):
             self.assertLines("new_address", path, [line])
 
@@ -43,7 +43,7 @@ class NewAddressTest(RuleCase):
 
     def test_text_without_an_address_accepted(self):
         self.assertLines(None, "app.py", ("host = config.host", "import os.path", "@app.route('/a')", "x = a // b.c", "path = 'file:///tmp/a'"))
-        self.assertLines(None, "conf/app.yml", ("version: 1.2.3", "main: src/app.js", "image: a"), "image: a\nb\n")
+        self.assertLines(None, "conf/app.yml", ("version: 1.2.3", "main: src/app.js", "server: app.js", "image: a"), "image: a\nb\n")
 
 
 class PipedInterpreterTest(RuleCase):
@@ -88,7 +88,8 @@ class OtherSourceTest(RuleCase):
     def test_container_command_with_another_image_rejected(self):
         self.assertLines("other_source", "ci.sh", (
             "docker run other/tool", "docker run --rm -v $PWD:/w other/tool", "docker run -v $(pwd):/w -e A='b c' --name=n other/tool sh", "docker run -it --network host other",
-            "docker pull other", "podman run -d other", "docker container run other", "sudo /usr/bin/docker run other", "docker run $IMAGE"))
+            "docker pull other", "podman run -d other", "docker container run other", "sudo /usr/bin/docker run other", "docker run $IMAGE",
+            "docker --tls run other", "docker -H tcp://127.0.0.1:2375 run other"))
         self.assertReason("other_source", "package.json", _package(), _package(build="docker run --rm other/tool"))
 
     def test_go_replacement_rejected(self):
@@ -120,6 +121,7 @@ class DisabledCheckTest(RuleCase):
         self.assertLines("disabled_check", "a.test.js", ("it.skip('a', f)", "test.todo('a')", "describe.skip('a', f)", "xit('a', f)", "xdescribe('a', f)", "it.only('a', f)"))
         self.assertLines("disabled_check", "test_a.py", (
             "@pytest.mark.xfail", "@unittest.skip('a')", "@unittest.skipIf(True, 'a')", "@unittest.expectedFailure", "@skip('a')", "    pytest.skip('a')"))
+        self.assertReason("unsafe_fix", "ATest.java", "@Test void t() {}\n", "@Test @Disabled void t() {}\n")
         self.assertLines("disabled_check", "a_test.go", ("\tt.Skip()", "\tt.SkipNow()"))
 
     def test_removed_test_or_check_rejected(self):
