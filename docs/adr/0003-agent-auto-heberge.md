@@ -19,12 +19,16 @@ tunnel ou un runner qui embarque Ollama sont possibles mais fragiles / non « on
 3. **Journal SQLite** (idempotence) : un run est traite une seule fois ; l'historique est la base
    de la session 4 (journal des diagnostics).
 4. **Resilience** : echec du LLM -> on notifie quand meme « diagnostic indisponible » et on
-   journalise `llm_error` ; sans `SLACK_WEBHOOK_URL`, on n'echoue pas. Si l'envoi Slack echoue, on
-   journalise `notify_error` et le run est repris tant qu'il figure dans la
-   liste lue par l'agent (10 derniers runs), 5 essais au plus, puis `notify_failed` (final).
-   Les essais s'espacent : 0, 5, 20, 55 et 120 minutes avec un passage toutes les 5 minutes.
-   Un log illisible est compte de la meme facon (`log_error`, puis `log_failed`) : l'agent passe au
-   run suivant, et aucune alerte ne part pour ce run tant que son log n'est pas lisible.
+   journalise `llm_error` ; sans `SLACK_WEBHOOK_URL`, on n'echoue pas.
+   Une alerte qui n'est pas partie attend dans la base (table `pending_alerts`), independamment de
+   la liste des 10 derniers runs lue par l'agent :
+   - *Slack en panne* : le message deja nettoye est garde (`notify_error`). Chaque passage commence
+     par renvoyer les messages en attente de sa source, sans relire GitHub ni redemander un
+     diagnostic, et s'arrete au premier echec. Les messages les moins essayes passent d'abord.
+     Abandon apres 24 heures (`notify_failed`). Un message parti ou abandonne est efface de la table.
+   - *Log illisible* : le run est relu depuis la base (`log_error`) a 0, 5, 20, 55 et 120 minutes
+     avec un passage toutes les 5 minutes. Au bout de 2 heures, l'alerte part sans diagnostic, avec
+     le lien du build (`log_failed`). L'agent passe entre-temps aux runs suivants.
    Limite : si Slack a recu le message mais que sa reponse se perd, l'alerte peut partir deux fois.
 5. **Declencheurs** : `--once` (cron) ou `--interval` (service systemd). Le workflow GitHub
    `diagnose.yml` (session 2) reste un fallback sans LLM, non utilise par defaut en production.

@@ -19,27 +19,30 @@ Variables d'environnement :
 
 Politique d'idempotence : un run (GitHub) ou un build (Jenkins) est traite une seule
 fois (journal). Si le diagnostic LLM echoue, on notifie quand meme avec « diagnostic
-indisponible » et on journalise `llm_error`. Si l'envoi Slack echoue, statut
-`notify_error` : le run est repris plus tard, puis `notify_failed` (final) apres
-`journal.MAX_NOTIFY_ATTEMPTS` essais espaces sur environ 2 heures (`journal.RETRY_DELAYS`). Un log illisible suit la meme regle (`log_error`, puis
-`log_failed`) et ne bloque pas les autres runs. Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
+indisponible » et on journalise `llm_error`. Une alerte qui n'est pas partie attend dans la
+base et chaque passage commence par la renvoyer, sans relire le log ni redemander un
+diagnostic : `notify_error`, puis `notify_failed` (final) apres 24 heures. Un log illisible
+(`log_error`) est relu plusieurs fois, meme si le build a quitte la liste ; au bout de
+2 heures l'alerte part sans diagnostic (`log_failed`). Il ne bloque pas les autres runs.
+Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
 """
 import argparse
 import json
 import os
 import sys
 import time
+from dataclasses import dataclass
 
 from .github import failed_job_ids, job_log, list_jobs, list_runs, run_url
 from .jenkins import JenkinsError, build_url, check_base_url, console_log, list_failed_builds
 from .fixflow import FixSettings, run_fix
-from .journal import NOTIFY_PENDING, build_status, has_fix, is_build_processed, is_processed, is_waiting
+from .journal import LOG_FAILED, LOG_PENDING, NOTIFY_DEADLINE, NOTIFY_FAILED, NOTIFY_PENDING
+from .journal import due_logs, forget_pending, log_failure, message_failure, pending_messages, queue_message
+from .journal import has_fix, is_build_processed, is_pending, is_processed, record, record_build, set_status
 from .journal import init as init_journal
-from .journal import log_failure, notify_failure
-from .journal import record, record_build, run_status, set_build_status, set_run_status
 from .llm import ask_ollama, normalize_diagnosis
 from .sanitizer import sanitize
-from .slack import build_diagnosis_payload, send
+from .slack import build_diagnosis_payload, build_unreadable_payload, send
 
 MAX_CHARS = 12000
 KNOWN_SOURCES = ("github", "jenkins")
@@ -72,85 +75,155 @@ def _diagnose(raw, cleaned, session_id, metadata):
     return diagnosis, status, source
 
 
-def _run_unreadable(conn, run_id, repo, workflow, branch):
-    """Compte l'essai. Une alerte en attente garde le diagnostic deja journalise."""
-    if run_status(conn, run_id) == NOTIFY_PENDING:
-        set_run_status(conn, run_id, notify_failure(conn, "github", run_id))
-    else:
-        record(conn, run_id, repo, workflow, branch, None, log_failure(conn, "github", run_id))
+@dataclass(frozen=True)
+class _Build:
+    """Un build en echec, GitHub ou Jenkins. `context` suffit a le reprendre depuis la base."""
+    source: str
+    scope: str        # depot, ou adresse de l'instance Jenkins
+    ref: str          # id du run, ou cle du build
+    title: str
+    name: str
+    branch: str
+    number: int
+    url: str
+    context: dict
+
+    def save(self, conn, diagnosis, status):
+        if self.source == "github":
+            record(conn, self.number, self.scope, self.context["workflow"], self.branch, diagnosis, status)
+        else:
+            record_build(conn, self.ref, self.scope, self.context["job"], self.number, diagnosis, status)
 
 
-def _build_unreadable(conn, key, base, job, number):
-    """Comme `_run_unreadable`, pour un build Jenkins."""
-    if build_status(conn, key) == NOTIFY_PENDING:
-        set_build_status(conn, key, notify_failure(conn, "jenkins", key))
+def _github_build(repo, workflow, run) -> _Build:
+    head_repo = (run.get("head_repository") or {}).get("full_name")
+    context = {"workflow": workflow, "run": {
+        "id": run["id"], "name": run.get("name"), "head_branch": run.get("head_branch"),
+        "head_sha": run.get("head_sha"), "head_repository": {"full_name": head_repo}}}
+    return _Build("github", repo, str(run["id"]), repo, run.get("name") or "CI", run.get("head_branch") or "-",
+                  run["id"], run_url(repo, str(run["id"])), context)
+
+
+def _jenkins_build(base, job, number) -> _Build:
+    key = build_url(base, job, number)
+    return _Build("jenkins", base, key, f"jenkins:{job}", "Jenkins", "-", number, key,
+                  {"job": job, "number": number})
+
+
+def _resend(conn, source, scope, webhook) -> int:
+    """Renvoie les messages en attente, jusqu'au premier echec. Retourne le nombre parti."""
+    sent = 0
+    if webhook:
+        for pending in pending_messages(conn, source, scope):
+            try:
+                send(webhook, pending.payload)
+            except Exception as exc:
+                print(f"[agent] renvoi Slack impossible ({pending.source_ref}) : {exc}", file=sys.stderr)
+                message_failure(conn, source, pending.source_ref)
+                break
+            set_status(conn, source, pending.source_ref, pending.final_status)
+            forget_pending(conn, source, pending.source_ref)
+            sent += 1
+    for pending in pending_messages(conn, source, scope):
+        if time.time() - pending.first_at >= NOTIFY_DEADLINE:
+            print(f"[agent] alerte abandonnee ({pending.source_ref}).", file=sys.stderr)
+            set_status(conn, source, pending.source_ref, NOTIFY_FAILED)
+            forget_pending(conn, source, pending.source_ref)
+    return sent
+
+
+def _deliver(conn, build, payload, diagnosis, status, webhook):
+    """Envoie l'alerte et journalise. Un message non parti est garde dans la base."""
+    sent = True
+    if webhook:
+        try:
+            send(webhook, payload)
+        except Exception as exc:
+            print(f"[agent] envoi Slack impossible ({build.ref}) : {exc}", file=sys.stderr)
+            queue_message(conn, build.source, build.ref, build.scope, build.context, payload, status)
+            sent, status = False, NOTIFY_PENDING
     else:
-        record_build(conn, key, base, job, number, None, log_failure(conn, "jenkins", key))
+        print("SLACK_WEBHOOK_URL absent : notification ignoree.", file=sys.stderr)
+    build.save(conn, diagnosis, status)
+    if sent:
+        forget_pending(conn, build.source, build.ref)
+    print(f"[agent] {build.ref} traite (status={status}).", file=sys.stderr)
+
+
+def _handle(conn, build, read, metadata, webhook, dry_run):
+    """Lit, nettoie, diagnostique, alerte.
+
+    Retourne (traite, diagnostic, source du diagnostic, log nettoye). `read` retourne None
+    s'il n'y a rien a diagnostiquer.
+    """
+    try:
+        raw = read()
+        if raw is None:
+            build.save(conn, None, "no_failed_job")
+            forget_pending(conn, build.source, build.ref)
+            print(f"[agent] {build.ref} : aucun job en echec, marque.", file=sys.stderr)
+            return False, None, "", ""
+        cleaned, n_redacted = sanitize(raw, MAX_CHARS)
+        session = build.url if build.source == "jenkins" else f"{build.scope}#{build.ref}"
+        diagnosis, status, source = _diagnose(raw, cleaned, session_id=session, metadata=metadata)
+        payload = build_diagnosis_payload(build.title, build.name, build.branch, build.number, build.url,
+                                          n_redacted, diagnosis, cleaned)
+    except ImportError:  # installation incomplete (mode graphe) : le build n'y est pour rien
+        raise
+    except Exception as exc:
+        print(f"[agent] log illisible ({build.ref}) : {exc}", file=sys.stderr)
+        if dry_run:
+            return False, None, "", ""
+        if not log_failure(conn, build.source, build.ref, build.scope, build.context):
+            build.save(conn, None, LOG_PENDING)
+            return False, None, "", ""
+        payload = build_unreadable_payload(build.title, build.name, build.branch, build.number, build.url)
+        _deliver(conn, build, payload, None, LOG_FAILED, webhook)
+        return True, None, "", ""
+
+    if dry_run:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        _deliver(conn, build, payload, diagnosis, status, webhook)
+    return True, diagnosis, source, cleaned
 
 
 def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
-    """Un passage : traite les runs en echec non encore vus. Retourne le nombre traite."""
+    """Un passage : renvoie les alertes en attente, puis traite les runs en echec non encore vus.
+
+    Retourne le nombre d'alertes traitees."""
     conn = init_journal(db_path)
-    processed = 0
+
+    def read(run_id):
+        failed = failed_job_ids(list_jobs(repo, str(run_id), token))
+        return "\n\n".join(job_log(repo, str(jid), token) for jid in failed) if failed else None
+
+    def handle(run, workflow):
+        run_id = run["id"]
+        build = _github_build(repo, workflow, run)
+        done, diagnosis, source, cleaned = _handle(
+            conn, build, lambda: read(run_id), {"repo": repo, "run_id": run_id, "branch": build.branch},
+            webhook, dry_run)
+        # Un seul correctif par run, meme si son log a ete relu.
+        if done and cleaned and fix is not None and not has_fix(conn, "github", run_id):
+            try:
+                run_fix(conn, repo, run, diagnosis, source, cleaned, fix, webhook, dry_run)
+            except Exception as exc:
+                print(f"[agent] correctif impossible (run {run_id}) : {exc}", file=sys.stderr)
+        return done
+
     try:
+        processed = 0
+        if not dry_run:
+            processed += _resend(conn, "github", repo, webhook)
+            for pending in due_logs(conn, "github", repo):
+                processed += handle(pending.build["run"], pending.build["workflow"])
         for run in list_runs(repo, workflow, token):
-            run_id = run.get("id")
             if run.get("conclusion") != "failure":
                 continue
-            if is_processed(conn, run_id) or is_waiting(conn, "github", run_id):
+            if is_processed(conn, run["id"]) or is_pending(conn, "github", run["id"]):
                 continue
-
-            branch = run.get("head_branch") or "-"
-            try:
-                failed = failed_job_ids(list_jobs(repo, str(run_id), token))
-                if not failed:
-                    record(conn, run_id, repo, workflow, branch, None, "no_failed_job")
-                    print(f"[agent] run {run_id} : aucun job en echec, marque.", file=sys.stderr)
-                    continue
-
-                raw = "\n\n".join(job_log(repo, str(jid), token) for jid in failed)
-                cleaned, n_redacted = sanitize(raw, MAX_CHARS)
-
-                diagnosis, status, source = _diagnose(
-                    raw, cleaned, session_id=f"{repo}#{run_id}",
-                    metadata={"repo": repo, "run_id": run_id, "branch": branch},
-                )
-
-                payload = build_diagnosis_payload(
-                    repo, run.get("name") or "CI", branch, run_id,
-                    run_url(repo, str(run_id)), n_redacted, diagnosis, cleaned,
-                )
-            except ImportError:  # installation incomplete (mode graphe) : le run n'y est pour rien
-                raise
-            except Exception as exc:
-                print(f"[agent] log illisible (run {run_id}) : {exc}", file=sys.stderr)
-                if not dry_run:
-                    _run_unreadable(conn, run_id, repo, workflow, branch)
-                continue
-
-            if dry_run:
-                print(json.dumps(payload, ensure_ascii=False, indent=2))
-                processed += 1
-            else:
-                if webhook:
-                    try:
-                        send(webhook, payload)
-                    except Exception as exc:
-                        print(f"[agent] envoi Slack impossible (run {run_id}) : {exc}", file=sys.stderr)
-                        status = notify_failure(conn, "github", run_id)
-                else:
-                    print("SLACK_WEBHOOK_URL absent : notification ignoree.", file=sys.stderr)
-
-                record(conn, run_id, repo, workflow, branch, diagnosis, status)
-                processed += 1
-                print(f"[agent] run {run_id} traite (status={status}).", file=sys.stderr)
-
-            # A la reprise d'une alerte, le correctif a deja ete tente : pas de seconde proposition.
-            if fix is not None and not has_fix(conn, "github", run_id):
-                try:
-                    run_fix(conn, repo, run, diagnosis, source, cleaned, fix, webhook, dry_run)
-                except Exception as exc:
-                    print(f"[agent] correctif impossible (run {run_id}) : {exc}", file=sys.stderr)
+            processed += handle(run, workflow)
     finally:
         conn.close()
     return processed
@@ -158,10 +231,21 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
 
 def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                       per_job=10, max_log_bytes=2_097_152) -> int:
-    """Un passage Jenkins : diagnostique les builds FAILURE non encore vus."""
+    """Un passage Jenkins, sur le meme principe que `poll_once`."""
     conn = init_journal(db_path)
-    processed = 0
+
+    def handle(job, number):
+        return _handle(
+            conn, _jenkins_build(base, job, number),
+            lambda: console_log(base, job, number, user, token, max_tail_bytes=max_log_bytes),
+            {"source": "jenkins", "job": job, "build": number}, webhook, dry_run)[0]
+
     try:
+        processed = 0
+        if not dry_run:
+            processed += _resend(conn, "jenkins", base, webhook)
+            for pending in due_logs(conn, "jenkins", base):
+                processed += handle(pending.build["job"], pending.build["number"])
         for job in jobs:
             try:
                 failed = list_failed_builds(base, job, user, token, per_job=per_job)
@@ -170,49 +254,8 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                 continue
             for number in failed:
                 key = build_url(base, job, number)
-                if is_build_processed(conn, key) or is_waiting(conn, "jenkins", key):
-                    continue
-                try:
-                    raw = console_log(base, job, number, user, token,
-                                      max_tail_bytes=max_log_bytes)
-                    cleaned, n_redacted = sanitize(raw, MAX_CHARS)
-
-                    diagnosis, status, _ = _diagnose(
-                        raw, cleaned, session_id=key,
-                        metadata={"source": "jenkins", "job": job, "build": number},
-                    )
-
-                    payload = build_diagnosis_payload(
-                        f"jenkins:{job}", "Jenkins", "-", number, key,
-                        n_redacted, diagnosis, cleaned,
-                    )
-                except ImportError:  # comme pour GitHub
-                    raise
-                except Exception as exc:
-                    print(f"[agent] console Jenkins impossible (job {job} build {number}) : {exc}",
-                          file=sys.stderr)
-                    if not dry_run:
-                        _build_unreadable(conn, key, base, job, number)
-                    continue
-
-                if dry_run:
-                    print(json.dumps(payload, ensure_ascii=False, indent=2))
-                    processed += 1
-                    continue
-
-                if webhook:
-                    try:
-                        send(webhook, payload)
-                    except Exception as exc:
-                        print(f"[agent] envoi Slack impossible (job {job} build {number}) : {exc}",
-                              file=sys.stderr)
-                        status = notify_failure(conn, "jenkins", key)
-                else:
-                    print("SLACK_WEBHOOK_URL absent : notification ignoree.", file=sys.stderr)
-
-                record_build(conn, key, base, job, number, diagnosis, status)
-                processed += 1
-                print(f"[agent] build Jenkins {key} traite (status={status}).", file=sys.stderr)
+                if not is_build_processed(conn, key) and not is_pending(conn, "jenkins", key):
+                    processed += handle(job, number)
     finally:
         conn.close()
     return processed

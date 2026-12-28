@@ -4,24 +4,27 @@ Chaque run CI en echec est traite une seule fois : son id est enregistre,
 pour ne jamais re-notifier le meme echec au passage suivant. L'historique
 (posologie) servira de base a la session 4 (journal des diagnostics).
 
-Exceptions, reprises plus tard, `MAX_NOTIFY_ATTEMPTS` essais au plus par run, de plus en plus espaces :
-- une alerte Slack qui n'est pas partie (`notify_error`, puis `notify_failed`) ;
-- un log illisible (`log_error`, puis `log_failed`).
+Exceptions : les builds dont l'alerte n'est pas partie attendent dans `pending_alerts`, et sont repris
+depuis cette table meme s'ils ont quitte la liste lue par l'agent :
+- un message que Slack n'a pas accepte (`notify_error`, puis `notify_failed` apres `NOTIFY_DEADLINE`) ;
+- un log illisible (`log_error`), relu selon `RETRY_DELAYS`. Apres `LOG_DEADLINE`, l'alerte part sans
+  diagnostic (`log_failed`).
 """
-import calendar
 import json
 import sqlite3
 import time
+from dataclasses import dataclass
 
-MAX_NOTIFY_ATTEMPTS = 5
-# Attente minimale apres chaque essai rate, en minutes. Avec un passage toutes les 5 minutes, les
-# essais tombent a 0, 5, 20, 55 et 120 minutes. Une minute de marge : l'heure notee est celle de
-# la fin de l'essai, pas du debut du passage.
+# Log illisible : attente minimale apres chaque essai rate, en minutes. Avec un passage toutes les
+# 5 minutes, les essais tombent a 0, 5, 20, 55 et 120 minutes. Une minute de marge : l'heure notee
+# est celle de la fin de l'essai, pas du debut du passage.
 RETRY_DELAYS = (4, 14, 34, 64)
-NOTIFY_PENDING = "notify_error"    # sera repris
+LOG_DEADLINE = 119 * 60            # ensuite, l'alerte part sans diagnostic
+NOTIFY_DEADLINE = 24 * 3600        # ensuite, le message est abandonne
+NOTIFY_PENDING = "notify_error"    # message en attente
 NOTIFY_FAILED = "notify_failed"    # abandon, etat final
 LOG_PENDING = "log_error"          # log illisible, sera repris
-LOG_FAILED = "log_failed"          # abandon, etat final
+LOG_FAILED = "log_failed"          # alerte partie sans diagnostic, etat final
 _PENDING = (NOTIFY_PENDING, LOG_PENDING)
 
 
@@ -89,10 +92,16 @@ def init(path: str) -> sqlite3.Connection:
     )
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS notify_attempts (
+        CREATE TABLE IF NOT EXISTS pending_alerts (
             source       TEXT NOT NULL,         -- "github" | "jenkins"
             source_ref   TEXT NOT NULL,         -- run_id as text, or build_key
+            scope        TEXT NOT NULL,         -- repo, or Jenkins base URL
+            build        TEXT NOT NULL,         -- JSON: what is needed to read the log again
+            payload      TEXT,                  -- JSON: cleaned Slack message, NULL while the log is unreadable
+            final_status TEXT,                  -- status to record once the message is delivered
             attempts     INTEGER NOT NULL,      -- failed attempts so far
+            first_at     INTEGER NOT NULL,      -- Unix time of the first and last failed attempts
+            last_at      INTEGER NOT NULL,
             PRIMARY KEY (source, source_ref)
         )
         """
@@ -101,59 +110,102 @@ def init(path: str) -> sqlite3.Connection:
     return conn
 
 
-def run_status(conn: sqlite3.Connection, run_id) -> str | None:
-    row = conn.execute("SELECT status FROM diagnostics WHERE run_id = ?", (run_id,)).fetchone()
-    return row[0] if row else None
+def _is_final(conn: sqlite3.Connection, table, key, ref) -> bool:
+    row = conn.execute(f"SELECT status FROM {table} WHERE {key} = ?", (ref,)).fetchone()
+    return row is not None and row[0] not in _PENDING
 
 
 def is_processed(conn: sqlite3.Connection, run_id) -> bool:
-    """Faux si le run est inconnu, ou s'il doit etre repris."""
-    return run_status(conn, run_id) not in (None, *_PENDING)
+    """Faux si le run est inconnu, ou si son alerte n'est pas partie."""
+    return _is_final(conn, "diagnostics", "run_id", run_id)
 
 
-def set_run_status(conn: sqlite3.Connection, run_id, status):
-    conn.execute("UPDATE diagnostics SET status = ?, processed_at = ? WHERE run_id = ?",
-                 (status, _now(), run_id))
-    conn.commit()
-
-
-def _count_failure(conn: sqlite3.Connection, source, source_ref) -> bool:
-    """Compte un essai rate ; vrai si c'etait le dernier."""
-    conn.execute(
-        "INSERT INTO notify_attempts (source, source_ref, attempts) VALUES (?, ?, 1) "
-        "ON CONFLICT (source, source_ref) DO UPDATE SET attempts = attempts + 1",
-        (source, str(source_ref)),
-    )
-    conn.commit()
-    attempts = conn.execute(
-        "SELECT attempts FROM notify_attempts WHERE source = ? AND source_ref = ?",
-        (source, str(source_ref)),
-    ).fetchone()[0]
-    return attempts >= MAX_NOTIFY_ATTEMPTS
-
-
-def is_waiting(conn: sqlite3.Connection, source, source_ref) -> bool:
-    """Vrai si le dernier essai rate est trop recent pour recommencer."""
+def set_status(conn: sqlite3.Connection, source, source_ref, status):
     table, key = (("diagnostics", "run_id") if source == "github"
                   else ("jenkins_diagnostics", "build_key"))
-    last = conn.execute(f"SELECT processed_at FROM {table} WHERE {key} = ?", (source_ref,)).fetchone()
-    count = conn.execute("SELECT attempts FROM notify_attempts WHERE source = ? AND source_ref = ?",
-                         (source, str(source_ref))).fetchone()
-    if not last or not count:
-        return False
-    elapsed = time.time() - calendar.timegm(time.strptime(last[0], "%Y-%m-%dT%H:%M:%SZ"))
+    conn.execute(f"UPDATE {table} SET status = ?, processed_at = ? WHERE {key} = ?",
+                 (status, _now(), source_ref))
+    conn.commit()
+
+
+# ---------------------------------------------------------------- alertes en attente
+
+@dataclass(frozen=True)
+class Pending:
+    source_ref: str
+    build: dict
+    payload: dict | None
+    final_status: str | None
+    attempts: int
+    first_at: int
+    last_at: int
+
+
+def is_pending(conn: sqlite3.Connection, source, source_ref) -> bool:
+    row = conn.execute("SELECT 1 FROM pending_alerts WHERE source = ? AND source_ref = ?",
+                       (source, str(source_ref))).fetchone()
+    return row is not None
+
+
+def _pending(conn, source, scope, condition):
+    # Les moins essayes d'abord : un message que Slack refuse toujours ne retient pas les autres.
+    rows = conn.execute(
+        "SELECT source_ref, build, payload, final_status, attempts, first_at, last_at FROM pending_alerts "
+        f"WHERE source = ? AND scope = ? AND {condition} ORDER BY attempts, first_at, source_ref",
+        (source, scope)).fetchall()
+    return [Pending(ref, json.loads(build), json.loads(payload) if payload else None, *rest)
+            for ref, build, payload, *rest in rows]
+
+
+def pending_messages(conn: sqlite3.Connection, source, scope) -> list[Pending]:
+    return _pending(conn, source, scope, "payload IS NOT NULL")
+
+
+def due_logs(conn: sqlite3.Connection, source, scope) -> list[Pending]:
+    """Logs illisibles a relire maintenant."""
+    return [p for p in _pending(conn, source, scope, "payload IS NULL") if _log_is_due(p)]
+
+
+def _log_is_due(pending: Pending) -> bool:
+    now = time.time()
+    wait = 60 * RETRY_DELAYS[min(pending.attempts, len(RETRY_DELAYS)) - 1]
     # Une duree negative (horloge reculee) ne doit pas bloquer la reprise.
-    return 0 <= elapsed < 60 * RETRY_DELAYS[min(count[0], len(RETRY_DELAYS)) - 1]
+    return not 0 <= now - pending.last_at < wait or now - pending.first_at >= LOG_DEADLINE
 
 
-def notify_failure(conn: sqlite3.Connection, source, source_ref) -> str:
-    """Alerte non partie : statut a journaliser (repris plus tard, ou final)."""
-    return NOTIFY_FAILED if _count_failure(conn, source, source_ref) else NOTIFY_PENDING
+def queue_message(conn: sqlite3.Connection, source, source_ref, scope, build, payload, final_status):
+    """Message non parti. Le delai d'abandon court a partir de maintenant."""
+    now = int(time.time())
+    conn.execute(
+        "INSERT OR REPLACE INTO pending_alerts VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+        (source, str(source_ref), scope, json.dumps(build), json.dumps(payload), final_status, now, now))
+    conn.commit()
 
 
-def log_failure(conn: sqlite3.Connection, source, source_ref) -> str:
-    """Log illisible : statut a journaliser (repris plus tard, ou final)."""
-    return LOG_FAILED if _count_failure(conn, source, source_ref) else LOG_PENDING
+def log_failure(conn: sqlite3.Connection, source, source_ref, scope, build) -> bool:
+    """Compte un essai de lecture rate. Vrai si l'alerte doit partir sans diagnostic."""
+    now = int(time.time())
+    conn.execute(
+        "INSERT INTO pending_alerts VALUES (?, ?, ?, ?, NULL, NULL, 1, ?, ?) "
+        "ON CONFLICT (source, source_ref) DO UPDATE SET attempts = attempts + 1, last_at = excluded.last_at",
+        (source, str(source_ref), scope, json.dumps(build), now, now))
+    conn.commit()
+    attempts, first_at = conn.execute(
+        "SELECT attempts, first_at FROM pending_alerts WHERE source = ? AND source_ref = ?",
+        (source, str(source_ref))).fetchone()
+    return attempts > len(RETRY_DELAYS) or now - first_at >= LOG_DEADLINE
+
+
+def message_failure(conn: sqlite3.Connection, source, source_ref):
+    conn.execute("UPDATE pending_alerts SET attempts = attempts + 1, last_at = ? "
+                 "WHERE source = ? AND source_ref = ?", (int(time.time()), source, str(source_ref)))
+    conn.commit()
+
+
+def forget_pending(conn: sqlite3.Connection, source, source_ref):
+    conn.execute("DELETE FROM pending_alerts WHERE source = ? AND source_ref = ?",
+                 (source, str(source_ref)))
+    conn.commit()
 
 
 def record(conn: sqlite3.Connection, run_id, repo, workflow, branch, diagnosis, status):
@@ -181,22 +233,9 @@ def record(conn: sqlite3.Connection, run_id, repo, workflow, branch, diagnosis, 
     conn.commit()
 
 
-def build_status(conn: sqlite3.Connection, build_key) -> str | None:
-    row = conn.execute(
-        "SELECT status FROM jenkins_diagnostics WHERE build_key = ?", (build_key,)
-    ).fetchone()
-    return row[0] if row else None
-
-
 def is_build_processed(conn: sqlite3.Connection, build_key) -> bool:
-    """Faux si le build est inconnu, ou s'il doit etre repris."""
-    return build_status(conn, build_key) not in (None, *_PENDING)
-
-
-def set_build_status(conn: sqlite3.Connection, build_key, status):
-    conn.execute("UPDATE jenkins_diagnostics SET status = ?, processed_at = ? WHERE build_key = ?",
-                 (status, _now(), build_key))
-    conn.commit()
+    """Faux si le build est inconnu, ou si son alerte n'est pas partie."""
+    return _is_final(conn, "jenkins_diagnostics", "build_key", build_key)
 
 
 def record_build(conn: sqlite3.Connection, build_key, instance, job, number, diagnosis, status):
