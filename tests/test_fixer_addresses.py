@@ -45,14 +45,14 @@ class RemoteScriptTest(unittest.TestCase):
     def test_ordinary_commands_accepted(self):
         for line in (
             "npx jest tests/unit", "npx wait-on http://localhost:3000", "npx --yes @scope/tool@1.2.3 src/app",
-            "npx playwright test --base-url https://x.example", "npm exec -- eslint src/a.js", "deno run src/main.ts",
+            f"npx playwright test --base-url {URL}", "npm exec -- eslint src/a.js", "deno run src/main.ts",
             "npm install", "npm ci --prefix web/app", "npm install left-pad@1.3.0 @scope/pkg", "pip install -r requirements.txt",
             "pip install 'requests>=2,<3'", "python -m pip install -e .", "yarn add --dev jest",
             f"git clone {URL}/data.git", f"git clone {URL}/data.git && python run_tests.py",
             f"git clone {URL}/data.git && ls data", "cat a | (sort; uniq)", f"curl -s {URL} | {{ jq .version; }}",
         ):
             with self.subTest(line=line):
-                self.assertIsNone(_reason("conf/app.yml", "a\nb\n", f"a\n{line}\nb\n"))
+                self.assertIsNone(_reason("conf/app.yml", f"{URL}\nb\n", f"{URL}\n{line}\nb\n"))
 
 
 class RemoteDependencyTest(unittest.TestCase):
@@ -103,12 +103,12 @@ class RemoteDependencyTest(unittest.TestCase):
         for path, before, after in (
             ("package.json", '{"dependencies": {"a": "1.0.0"}}\n', '{"dependencies": {"a": "^2.0.0 || >=3 <4"}}\n'),
             ("package.json", '{"dependencies": {"a": "1.0.0"}}\n', '{"dependencies": {"a": "npm:@s/b@1", "c": "workspace:*", "d": "file:../d"}}\n'),
-            ("package.json", '{"homepage": "a"}\n', f'{{"homepage": "{URL}", "repository": "o/r", "bugs": {{"url": "{URL}"}}}}\n'),
-            ("requirements.txt", "a==1.0\n", f"# see {URL}\na==1.1  # {URL}\n"),
-            ("pyproject.toml", "[project.urls]\n", f'[project.urls]\nHomepage = "{URL}"\n'),
-            ("conf/app.yml", "a: 1\n", f"a: {URL}\n"),
-            ("Dockerfile", "a\n", f"a\n# pip install git+{URL}/a.git\n"),
-            ("src/app.py", "a = 1\n", f'a = requests.get("{URL}")\n'),
+            ("package.json", f'{{"funding": "{URL}"}}\n', f'{{"homepage": "{URL}", "repository": "o/r", "bugs": {{"url": "{URL}"}}}}\n'),
+            ("requirements.txt", f"# {URL}\na==1.0\n", f"# see {URL}\na==1.1  # {URL}\n"),
+            ("pyproject.toml", f"# {URL}\n[project.urls]\n", f'[project.urls]\nHomepage = "{URL}"\n'),
+            ("conf/app.yml", f"b: {URL}\n", f"a: {URL}\n"),
+            ("Dockerfile", f"# {URL}\n", f"a\n# pip install git+{URL}/a.git\n"),
+            ("src/app.py", f"# {URL}\na = 1\n", f'a = requests.get("{URL}")\n'),
         ):
             with self.subTest(path=path, after=after):
                 self.assertIsNone(_reason(path, before, after))

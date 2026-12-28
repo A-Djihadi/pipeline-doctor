@@ -97,6 +97,10 @@ PYTHONPATH=src python -m pipeline_doctor.agent --once
 Tout est **off par defaut** : sans `PD_FIX_MODE`, le comportement v1 est identique. Voir
 [ADR-0008](docs/adr/0008-fix-pr-human-validation.md) et [deploy/](deploy/) pour les actions owner.
 
+Les gardes refusent notamment ce qui est nouveau dans un fichier : une adresse reseau, un interpreteur
+alimente par un tube, une image ou un module Go d'un autre nom, un test saute ou un controle neutralise.
+Elles reconnaissent des formes et refusent aussi des correctifs legitimes. La relecture reste le controle final.
+
 ## Mode graphe : LangGraph + Langfuse (ADR-0005)
 
 ![graphe LangGraph](docs/graph.png)

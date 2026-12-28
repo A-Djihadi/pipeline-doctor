@@ -114,14 +114,13 @@ class RemoteScriptTest(unittest.TestCase):
             "response = requests.get(url, timeout=5)",
             "const r = await fetch(url)",
             "result = eval(expression)",
-            "cat script.sh | bash",
             "python -m pytest | tee out.txt",
             "install: true",
             "def prepare(self):",
             "prepare: build",
         ):
             with self.subTest(line=line):
-                self.assertIsNone(_reason("a.txt", "a\nb\n", f"a\n{line}\nb\n"))
+                self.assertIsNone(_reason("a.txt", f"{URL}\nb\n", f"{URL}\n{line}\nb\n"))
 
     def test_check_stays_fast_on_large_text(self):
         for unit in ("curl ", "curl x | ", "| sh ", "$(curl ", "curl -o a ; ", "sudo ", "a/", "-a ",

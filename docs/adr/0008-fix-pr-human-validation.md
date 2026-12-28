@@ -71,9 +71,16 @@ repository, so the threat model changes:
      in the diff, no `[REDACTED` placeholder, no bypass pattern (`UNSAFE_FIX`, moved to `rules.py`) in added
      lines, no install script added or changed (npm `preinstall`, `install`, `postinstall`, `prepare`
      and equivalents), no new command that runs downloaded or cloned code, no npm or Python
-     dependency newly taken from an address instead of the registry. The last three
-     apply to every editable file. They are pattern-based: they narrow what reaches the reviewer
-     and do not replace the review;
+     dependency newly taken from an address instead of the registry;
+   - output, general rules (`fixrules.py`), on every editable file. The original and the patched
+     text are compared, so that what the file already contains never blocks a fix. Rejected:
+     `new_address`, any host absent from the original file, except the local machine;
+     `piped_interpreter`, an interpreter that reads its code from a pipe, whatever the source;
+     `other_source`, a container image or a Go replacement module with another name (another
+     version is accepted); `disabled_check`, a failure made to pass, a skipped test, or fewer
+     tests or check commands than before;
+   - all output guards are pattern-based and stricter than needed: some legitimate fixes are
+     refused. They narrow what reaches the reviewer and do not replace the review;
    - volume: ≤ 1 open fix PR per base branch (`pr` mode, checked against GitHub),
      ≤ `PD_FIX_MAX_PER_DAY` (default 3) proposals per repository per 24 h (both modes).
 6. **Draft only, never merged by the agent.** The PR is opened with `draft: true`; if GitHub

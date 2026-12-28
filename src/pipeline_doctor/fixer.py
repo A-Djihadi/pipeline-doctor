@@ -10,7 +10,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from . import rules
+from . import fixrules, rules
 from .sanitizer import redact
 
 FIXABLE_CATEGORIES = frozenset({"compilation", "dependency", "tests"})
@@ -332,6 +332,12 @@ def guard(original: dict[str, str], patched: dict[str, str], diff: str) -> None:
         if (rules.remote_dependencies(p, after, as_json=as_json)
                 - rules.remote_dependencies(p, before, as_json=as_json)):
             raise FixRejected("rejected", "remote_dependency")
+        for reason, listing in (("new_address", fixrules.hosts), ("piped_interpreter", fixrules.piped_interpreters),
+                                ("other_source", fixrules.sources), ("disabled_check", fixrules.disabled_checks)):
+            if listing(p, after) - listing(p, before):
+                raise FixRejected("rejected", reason)
+        if fixrules.check_count(p, after) < fixrules.check_count(p, before):
+            raise FixRejected("rejected", "disabled_check")
 
 
 # ---------------------------------------------------------------- eligibilite

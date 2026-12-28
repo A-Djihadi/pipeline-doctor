@@ -164,7 +164,7 @@ _TOML_SOURCE = re.compile(
     rf"[\"']({_ADDRESS}[^\"'\n]*)")
 
 
-def _json_or_none(text: str):
+def json_or_none(text: str):
     try:
         return json.loads(text.lstrip("\ufeff"))
     except ValueError:
@@ -172,25 +172,25 @@ def _json_or_none(text: str):
 
 
 def is_json(text: str) -> bool:
-    return _json_or_none(text) is not None
+    return json_or_none(text) is not None
 
 
-def _walk(value, key=None):
+def walk(value, key=None):
     """Tous les couples (cle parente, valeur) d'un document JSON."""
     yield key, value
     if isinstance(value, dict):
         for k, v in value.items():
-            yield from _walk(v, k)
+            yield from walk(v, k)
     elif isinstance(value, list):
         for v in value:
-            yield from _walk(v)
+            yield from walk(v)
 
 
 def install_scripts(path: str, text: str, *, as_json: bool = True) -> set[tuple[str, str]]:
     """Scripts lances par `npm install` ou `composer install` : {(nom, commande)}."""
-    data = _json_or_none(text) if as_json else None
+    data = json_or_none(text) if as_json else None
     if data is not None:
-        return {(name, json.dumps(command)) for key, value in _walk(data)
+        return {(name, json.dumps(command)) for key, value in walk(data)
                 if key == "scripts" and isinstance(value, dict)
                 for name, command in value.items() if _HOOK.match(name)}
     bare = _HOOK_BARE_NPM if path.lower().rsplit("/", 1)[-1].startswith("package.") else _HOOK_BARE
@@ -202,11 +202,11 @@ def _basename(name: str) -> str:
     return name.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
 
 
-def _command_lines(text: str) -> list[str]:
+def command_lines(text: str) -> list[str]:
     """Une ligne par commande, suites de ligne recollees."""
-    data = _json_or_none(text)
+    data = json_or_none(text)
     if isinstance(data, (dict, list)):  # chaines decodees : `\u007c` vaut `|`
-        text = "\n".join(v for _, v in _walk(data) if isinstance(v, str))
+        text = "\n".join(v for _, v in walk(data) if isinstance(v, str))
     # Une commande peut tenir sur plusieurs lignes : fin en `\`, ou `|` en bout ou en debut de ligne.
     text = text.replace("\r\n", "\n")
     text = re.sub(r"\\\n\s*", " ", text)
@@ -215,20 +215,20 @@ def _command_lines(text: str) -> list[str]:
     return [line.strip() for line in text.split("\n")]
 
 
-def _commands(line: str) -> list[list[str]]:
+def simple_commands(line: str) -> list[list[str]]:
     """Mots de chaque commande simple d'une ligne, sans guillemets."""
     commands = ([word.strip("\"',[]") for word in part.split()] for part in re.split(r"[;&|(){}`]+", line))
     return [[word for word in words if word] for words in commands if words]
 
 
-def _program(word: str) -> str:
+def program(word: str) -> str:
     return word.rsplit("/", 1)[-1].lower()
 
 
 def _runs_address(words: list[str]) -> bool:
     """`npx <adresse>` et equivalents. Seul le paquet compte, pas les arguments de l'outil."""
     for i, word in enumerate(words):
-        name, start = _program(word), i + 1
+        name, start = program(word), i + 1
         if name not in _RUNNERS:
             if name not in _RUNNER_CLIENTS:
                 continue
@@ -255,7 +255,7 @@ def _runs_address(words: list[str]) -> bool:
 
 def _cloned_directory(words: list[str]) -> str | None:
     """Dossier cree par `git clone` (ou `gh repo clone`)."""
-    programs = [_program(word) for word in words]
+    programs = [program(word) for word in words]
     if "clone" not in programs or not {"git", "gh"} & set(programs[:programs.index("clone")]):
         return None
     args = words[programs.index("clone") + 1:]
@@ -272,7 +272,7 @@ def _runs_clone(lines: list[str]) -> set[str]:
     for line in lines:
         if line.startswith("RUN "):    # Dockerfile : chaque RUN repart de WORKDIR
             inside = workdir_inside
-        for words in _commands(line):
+        for words in simple_commands(line):
             directory = _cloned_directory(words)
             if directory:
                 clones.add(directory)
@@ -288,7 +288,7 @@ def _runs_clone(lines: list[str]) -> set[str]:
                 words = words[1:]
             if not words:
                 continue
-            name, args = _program(words[0]), [word for word in words[1:] if not word.startswith("-")]
+            name, args = program(words[0]), [word for word in words[1:] if not word.startswith("-")]
             if name in _BUILDERS:
                 hit = inside
             elif _INTERPRETER_NAME.match(name):
@@ -312,11 +312,11 @@ def remote_dependencies(path: str, text: str, *, as_json: bool = True) -> set[tu
     """Dependances npm ou Python prises a une adresse : {(nom, adresse)}."""
     name = path.lower().rsplit("/", 1)[-1]
     found = set()
-    data = _json_or_none(text) if as_json else None
+    data = json_or_none(text) if as_json else None
     if data is not None:
-        for key, value in _walk(data):
+        for key, value in walk(data):
             if isinstance(value, dict) and _DEPENDENCY_KEY.search(key or ""):
-                found.update((package or "", spec) for package, spec in _walk(value) if isinstance(spec, str)
+                found.update((package or "", spec) for package, spec in walk(value) if isinstance(spec, str)
                              and (_ADDRESS_IN_TOKEN.search(spec) or _GITHUB_SHORTHAND.match(spec)))
     elif name.startswith("package.") or name == "pnpm-workspace.yaml":
         found.update(_NPM_LINE.findall(text))
@@ -330,9 +330,9 @@ def remote_dependencies(path: str, text: str, *, as_json: bool = True) -> set[tu
         found.update(("", address) for pattern in patterns for address in pattern.findall(code))
 
     # Commentaires retires avant de recoller les lignes : un `\` final n'y continue rien.
-    for line in _command_lines(re.sub(r"(?m)^[ \t]*#.*$", "", text)):
-        for words in _commands(line):
-            programs = [_program(word) for word in words]
+    for line in command_lines(re.sub(r"(?m)^[ \t]*#.*$", "", text)):
+        for words in simple_commands(line):
+            programs = [program(word) for word in words]
             start = next((i for i, program in enumerate(programs) if program in _INSTALLERS), None)
             if start is None or _INSTALL_COMMANDS.isdisjoint(programs[start + 1:]):
                 continue
@@ -346,10 +346,10 @@ def remote_dependencies(path: str, text: str, *, as_json: bool = True) -> set[tu
 
 def remote_scripts(text: str) -> set[str]:
     """Lignes de commande qui prennent du code a une adresse et l'executent."""
-    lines = _command_lines(text)
+    lines = command_lines(text)
     found, saved, runs = _runs_clone(lines), set(), []
     for line in lines:
-        if any(_runs_address(words) for words in _commands(line)):
+        if any(_runs_address(words) for words in simple_commands(line)):
             found.add(line)
         runs.extend((_basename(m.group(1)), line) for m in _RUN_FILE.finditer(line))
         if _FETCH_CALL.search(line) and _EVAL_CALL.search(line):
