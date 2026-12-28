@@ -236,7 +236,7 @@ def parse_edits(obj: dict) -> tuple[list[Edit], str, float]:
         confidence = float(obj.get("confidence", 0))
     except (TypeError, ValueError, OverflowError):
         confidence = 0.0
-    if not math.isfinite(confidence):
+    if not math.isfinite(confidence) or isinstance(obj.get("confidence"), bool):
         confidence = 0.0
     confidence = max(0.0, min(1.0, confidence))
     return edits, summary, confidence

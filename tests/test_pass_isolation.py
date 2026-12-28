@@ -93,7 +93,7 @@ class ModelAnswerTest(RetryCase):
         self.one_pass_per_answer(self.jenkins_pass, "jenkins_diagnostics")
 
     def test_confidence_that_is_not_a_probability_never_allows_a_fix(self):
-        for value in (float("inf"), float("nan"), 10 ** 400, 90):
+        for value in (float("inf"), float("nan"), 10 ** 400, 90, True):
             with self.subTest(value=repr(value)[:20]), \
                     mock.patch.object(agent, "ask_ollama", return_value={**DIAGNOSIS, "confidence": value}):
                 diagnosis, _, source = agent._diagnose("boom", "boom", "s", {})
@@ -107,7 +107,7 @@ class ModelAnswerTest(RetryCase):
 
     def test_fix_answer_with_an_infinite_confidence(self):
         edits = [{"path": "a", "search": "b", "replace": "c"}]
-        for value in (float("inf"), float("nan"), 10 ** 400):
+        for value in (float("inf"), float("nan"), 10 ** 400, True):
             self.assertEqual(fixer.parse_edits({"edits": edits, "confidence": value})[2], 0.0)
 
 

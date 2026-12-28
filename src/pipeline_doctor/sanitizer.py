@@ -26,6 +26,10 @@ _SHORT_WORDS = ("pass", "pwd")
 _FLAG = r"(?:true|false|null|none|ok|yes|no|passed|failed|\d+[\"'])(?![^\s,;)}\]\"'])"
 
 
+# `${NOM}` seul renvoie a une variable. `${NOM:-valeur}` peut contenir le secret : non exclu.
+_PLACEHOLDER = r"[\"']?\$(?:\{\w+\}|\{\{[^{}\n]*\}\})[\"']?(?![^\s,;])"
+
+
 def _at_start(prefix: str) -> str:
     """`prefix` (de longueur fixe) en debut de mot, y compris juste apres un echappement ecrit
     en toutes lettres (`\\n`, `%20`). Le controle vient apres le prefixe : la
@@ -94,7 +98,7 @@ SECRET_PATTERNS = [
     # Noms courts : DB_PASS=..., --db-pass=..., pass=..., "pass": "..."
     ("secret", _SHORT_WORDS, re.compile(
         rf"(?i)(?:(?<=_){_SHORT}[ \t]*[=:]|(?<=-){_SHORT}=|(?<![\w.$-]){_SHORT}=(?![/$]|[a-z]:\\|\d+(?!\S)))[ \t]*"
-        rf"(?!{_FLAG}){_VALUE}")),
+        rf"(?!{_FLAG}|{_PLACEHOLDER}){_VALUE}")),
     ("secret", _SHORT_WORDS, re.compile(
         rf"(?i)(?<=[_.\"'-]){_SHORT}\\*[\"']\s*:\s*{_OPEN_QUOTE}(?!\[REDACTED:|/|{_FLAG}){_QUOTED}")),
     # Balise : <password>...</password>. `${...}` renvoie a une variable, ce n'est pas la valeur.

@@ -148,6 +148,9 @@ class OrdinaryTextTest(unittest.TestCase):
     def test_placeholder_does_not_hide_a_manifest_from_the_fixer(self):
         pom = "<server><password>${env.DEPLOY}</password></server>\n"
         self.assertEqual(select_files({"pom.xml": pom}), {"pom.xml": pom})
+        conf = 'db_pass: ${DB_PASS}\nother_pass: "${{ vars.OTHER }}"\n'
+        self.assertEqual(select_files({"app.yml": conf}), {"app.yml": conf})
+        self.assertNotIn(FAKE, redact("db_pass: ${DB_PASS:-" + FAKE + "}")[0])
 
     def test_find_secrets_returns_the_value_only(self):
         self.assertIn(FAKE, find_secrets(f"mysql -p{FAKE} app"))

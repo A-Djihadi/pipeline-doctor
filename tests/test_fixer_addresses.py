@@ -31,8 +31,13 @@ class RemoteScriptTest(unittest.TestCase):
                         f"git clone {URL}/tool\npip install ./tool", "gh repo clone o/tool && python tool/setup.py"):
             self.assertRejected(command)
 
+    def test_each_docker_run_starts_outside_the_clone(self):
+        before = f"RUN git clone {URL}/tool && cd tool && make install\n"
+        self.assertIsNone(_reason("Dockerfile", before, before + "RUN make test\n"))
+        self.assertEqual(_reason("Dockerfile", before, before + "WORKDIR tool\nRUN make test\n"), "remote_script")
+
     def test_package_runner_with_an_address(self):
-        for command in (f"npx {URL}/p.tgz", f"npx --yes {URL}/p.tgz build", "npx github:o/tool", "npx o/tool",
+        for command in ("npx --package=o/tool build", f"npx {URL}/p.tgz", f"npx --yes {URL}/p.tgz build", "npx github:o/tool", "npx o/tool",
                         f"npx --package={URL}/p.tgz tool", f"npx -p {URL}/p.tgz tool", f"npm exec -- {URL}/p.tgz",
                         f"pnpm dlx {URL}/p.tgz", f"yarn dlx tool@{URL}/p.tgz", f"uvx --from git+{URL} tool", f"pipx run {URL}/p.py"):
             self.assertRejected(command)
@@ -91,6 +96,9 @@ class RemoteDependencyTest(unittest.TestCase):
                 self.assertEqual(_reason("Dockerfile", "a\n", f"a\nRUN {command}\n"), "remote_dependency")
                 self.assertEqual(_reason("package.json", _package(), _package(build=command)), "remote_dependency")
 
+    def test_comment_ending_with_a_backslash_hides_nothing(self):
+        self.assertEqual(_reason("tox.ini", "a\n", f"a\n# b \\\npip install git+{URL}/a.git\n"), "remote_dependency")
+
     def test_ordinary_dependency_changes_accepted(self):
         for path, before, after in (
             ("package.json", '{"dependencies": {"a": "1.0.0"}}\n', '{"dependencies": {"a": "^2.0.0 || >=3 <4"}}\n'),
@@ -99,6 +107,7 @@ class RemoteDependencyTest(unittest.TestCase):
             ("requirements.txt", "a==1.0\n", f"# see {URL}\na==1.1  # {URL}\n"),
             ("pyproject.toml", "[project.urls]\n", f'[project.urls]\nHomepage = "{URL}"\n'),
             ("conf/app.yml", "a: 1\n", f"a: {URL}\n"),
+            ("Dockerfile", "a\n", f"a\n# pip install git+{URL}/a.git\n"),
             ("src/app.py", "a = 1\n", f'a = requests.get("{URL}")\n'),
         ):
             with self.subTest(path=path, after=after):

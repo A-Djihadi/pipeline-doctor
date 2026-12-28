@@ -241,10 +241,11 @@ def _runs_address(words: list[str]) -> bool:
         for candidate in words[start:]:
             if _ADDRESS_IN_TOKEN.search(candidate):
                 return True
-            if candidate.startswith("-"):
-                is_package = candidate in _PACKAGE_OPTIONS
-            elif name not in _NOT_NPM and _GITHUB_SHORTHAND.match(candidate):
+            option, _, value = candidate.partition("=") if candidate.startswith("-") else ("", "", candidate)
+            if name not in _NOT_NPM and (not option or option in _PACKAGE_OPTIONS) and _GITHUB_SHORTHAND.match(value):
                 return True
+            if option:
+                is_package = candidate in _PACKAGE_OPTIONS
             elif is_package:
                 is_package = False    # `--package nom` : la commande suit
             else:
@@ -267,8 +268,10 @@ def _cloned_directory(words: list[str]) -> str | None:
 
 def _runs_clone(lines: list[str]) -> set[str]:
     """Lignes qui executent un fichier d'un depot clone plus haut."""
-    found, clones, inside = set(), set(), False
+    found, clones, inside, workdir_inside = set(), set(), False, False
     for line in lines:
+        if line.startswith("RUN "):    # Dockerfile : chaque RUN repart de WORKDIR
+            inside = workdir_inside
         for words in _commands(line):
             directory = _cloned_directory(words)
             if directory:
@@ -279,6 +282,8 @@ def _runs_clone(lines: list[str]) -> set[str]:
             for i, word in enumerate(words[:-1]):
                 if word.lower() in ("cd", "pushd", "workdir"):
                     inside = not clones.isdisjoint(words[i + 1].split("/"))
+                    if word == "WORKDIR":
+                        workdir_inside = inside
             while words and (words[0].lower() in _COMMAND_PREFIXES or re.match(r"\w+=", words[0])):
                 words = words[1:]
             if not words:
@@ -324,7 +329,8 @@ def remote_dependencies(path: str, text: str, *, as_json: bool = True) -> set[tu
         code = re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", text)
         found.update(("", address) for pattern in patterns for address in pattern.findall(code))
 
-    for line in _command_lines(text):
+    # Commentaires retires avant de recoller les lignes : un `\` final n'y continue rien.
+    for line in _command_lines(re.sub(r"(?m)^[ \t]*#.*$", "", text)):
         for words in _commands(line):
             programs = [_program(word) for word in words]
             start = next((i for i, program in enumerate(programs) if program in _INSTALLERS), None)

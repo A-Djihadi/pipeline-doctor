@@ -29,6 +29,8 @@ def _text(value) -> str | None:
 
 
 def _probability(value) -> float | None:
+    if isinstance(value, bool):    # float(True) vaut 1.0
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
