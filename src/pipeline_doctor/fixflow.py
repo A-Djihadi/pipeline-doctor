@@ -107,7 +107,7 @@ def _pr_body(diagnosis: dict, proposal, run: dict, repo: str, model: str) -> str
         _fence(proposal.summary),
         "",
         "### Guards passed",
-        "eligibility · path denylist · secret scan (0 matches) · bypass patterns · ≤3 files / ≤40 lines",
+        "eligibility · path denylist · secret scan (0 matches) · bypass patterns · install scripts · remote scripts · ≤3 files / ≤40 lines",
         "",
         "### How to validate",
         "1. Read the diff. 2. Approve the fork workflow run (Actions). 3. If CI is green and the change",

@@ -271,7 +271,7 @@ get_file × N ─► select_files ──x skipped:no_candidate_files | skipped:s
 fixer.propose (Ollama) ──x no_fix:llm_error | no_fix:bad_json | no_fix:no_edits
    │                    ──x rejected:<unknown_path|search_not_found|search_not_unique|no_change>
    ▼
-fixer.guard ──x rejected:<too_many_files|too_many_lines|denied_path|secret_in_patch|redacted_placeholder|unsafe_fix>
+fixer.guard ──x rejected:<too_many_files|too_many_lines|denied_path|secret_in_patch|redacted_placeholder|unsafe_fix|install_script|remote_script>
    ▼
 mode propose ──► journal proposed + Slack fix message (diff excerpt)
 mode pr ──► sync_fork(fork, head_branch) ; branch_sha(fork, head_branch, bot token) == head_sha (else error:fork_out_of_sync)
@@ -378,6 +378,8 @@ chars; `confidence` → float clamped to [0, 1], default 0.
 | `redact(patched_text)[1] == 0` for each file **and** `redact(diff)[1] == 0` | `secret_in_patch` |
 | `"[REDACTED"` not in any patched text | `redacted_placeholder` |
 | no added diff line matches `rules.UNSAFE_FIX` | `unsafe_fix` |
+| no install script added or changed (`rules.install_scripts`: npm and Composer hooks) | `install_script` |
+| no new command that hands downloaded content to an interpreter (`rules.remote_scripts`) | `remote_script` |
 
 ### PR content (deterministic templates)
 
@@ -404,7 +406,7 @@ chars; `confidence` → float clamped to [0, 1], default 0.
 <fenced: summary>
 
 ### Guards passed
-eligibility · path denylist · secret scan (0 matches) · bypass patterns · ≤3 files / ≤40 lines
+eligibility · path denylist · secret scan (0 matches) · bypass patterns · install scripts · remote scripts · ≤3 files / ≤40 lines
 
 ### How to validate
 1. Read the diff. 2. Approve the fork workflow run (Actions). 3. If CI is green and the change
