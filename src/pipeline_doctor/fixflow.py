@@ -5,6 +5,7 @@ vers un message Slack. Ne leve jamais : toute exception inattendue devient une l
 `error` avec `reason = "exception:<ClassName>"`.
 """
 import json
+import sys
 import time
 from dataclasses import dataclass
 
@@ -107,7 +108,13 @@ def _pr_body(diagnosis: dict, proposal, run: dict, repo: str, model: str) -> str
         _fence(proposal.summary),
         "",
         "### Guards passed",
-        "eligibility · path denylist · secret scan (0 matches) · bypass patterns · install scripts · remote scripts · ≤3 files / ≤40 lines",
+        "eligibility · source code or declared version only · secret scan (0 matches) · bypass patterns · no new address, network call, command, executed text or silenced check · ≤3 files / ≤40 lines",
+        "",
+        "### What the guards cannot see",
+        "- an access check that was removed;",
+        "- an exception that is swallowed;",
+        "- an expected answer that is hard-coded;",
+        "- a version older than the previous one.",
         "",
         "### How to validate",
         "1. Read the diff. 2. Approve the fork workflow run (Actions). 3. If CI is green and the change",
@@ -120,8 +127,22 @@ def _payload(repo, run, status, reason, summary, diff, pr_url) -> dict:
                              status, reason, summary, diff, pr_url)
 
 
-def _send_fix(webhook, repo, run, status, reason, summary, diff, pr_url) -> None:
-    send(webhook, _payload(repo, run, status, reason, summary, diff, pr_url))
+def _record_and_announce(conn, webhook, repo, run, row, summary) -> None:
+    """Le message est garde dans la base avec la ligne du journal, puis efface une fois parti : une panne
+    de Slack ou un arret de l'agent ne perd ni l'annonce ni l'adresse de la PR."""
+    ref = str(run.get("id"))
+    if webhook:
+        payload = _payload(repo, run, row["status"], None, summary, row["diff"], row["pr_url"])
+        journal.queue_message(conn, journal.FIX_MESSAGE, ref, repo, {}, payload, row["status"])
+    journal.record_fix(conn, row)    # valide les deux ecritures
+    if webhook:
+        try:
+            send(webhook, payload)
+        except Exception as exc:
+            print(f"[agent] annonce du correctif en attente (run {ref}) : {exc}", file=sys.stderr)
+            return
+        journal.forget_pending(conn, journal.FIX_MESSAGE, ref)
+        conn.commit()
 
 
 def run_fix(conn, repo: str, run: dict, diagnosis: dict | None, source: str,
@@ -164,7 +185,10 @@ def run_fix(conn, repo: str, run: dict, diagnosis: dict | None, source: str,
         fetched = {p: github.get_file(repo, p, head_sha, settings.read_token) for p in candidates}
         files = fixer.select_files(fetched)
 
-        proposal = fixer.propose(diagnosis, cleaned_log, files, ask or _default_ask)
+        tests = fixer.without_secrets({p: github.get_file(repo, p, head_sha, settings.read_token)
+                                       for p in fixer.read_only_paths(cleaned_log, tree)})
+
+        proposal = fixer.propose(diagnosis, cleaned_log, files, ask or _default_ask, tests)
 
         if dry_run:
             print(json.dumps(_payload(repo, run, "proposed", None, proposal.summary,
@@ -193,10 +217,7 @@ def run_fix(conn, repo: str, run: dict, diagnosis: dict | None, source: str,
             row = _row(repo, run, "proposed", files=list(proposal.files),
                        diff=proposal.diff, model=model)
 
-        _finish(conn, row, dry_run=False)
-        if webhook:
-            _send_fix(webhook, repo, run, row["status"], row.get("reason"),
-                      proposal.summary, proposal.diff, row.get("pr_url"))
+        _record_and_announce(conn, webhook, repo, run, row, proposal.summary)
         return row
 
     except FixRejected as exc:

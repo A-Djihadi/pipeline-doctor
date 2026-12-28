@@ -84,8 +84,8 @@ def build_payload(repo, run_name, branch, run_id, run_url, n_redacted, sanitized
 
 def _confidence_pct(diagnosis: dict) -> str:
     try:
-        return f"{int(round(float(diagnosis.get('confidence') or 0) * 100))}%"
-    except (TypeError, ValueError):
+        return f"{int(round(float(diagnosis.get('confidence')) * 100))}%"
+    except (TypeError, ValueError, OverflowError):  # absente, NaN ou infinie
         return "confiance inconnue"
 
 
@@ -143,6 +143,25 @@ def build_diagnosis_payload(repo, run_name, branch, run_id, run_url,
         "text": _mrkdwn(f"```{excerpt}```"),
     })
     return {"blocks": blocks}
+
+
+def build_unreadable_payload(repo, run_name, branch, run_id, run_url):
+    """Alerte sans diagnostic : le log du build n'a pas pu etre lu."""
+    return {"blocks": [
+        _header("\U0001F534 CI en echec", repo),
+        {
+            "type": "section",
+            "fields": [
+                _mrkdwn(f"*Workflow*\n{escape(run_name, MAX_FIELD_CHARS)}"),
+                _mrkdwn(f"*Branche*\n{escape(branch, MAX_FIELD_CHARS)}"),
+                _mrkdwn(f"*Run*\n{_link(run_url, f'#{run_id}')}"),
+            ],
+        },
+        {
+            "type": "section",
+            "text": _mrkdwn("*Journal illisible* : aucun diagnostic, ouvrir le build pour voir l'erreur."),
+        },
+    ]}
 
 
 def build_fix_payload(repo, run_id, run_url, status, reason, summary, diff, pr_url=None):

@@ -64,21 +64,32 @@ repository, so the threat model changes:
    - inputs: candidate files only from the log and the category manifests, existing regular
      files (mode `100644`), ≤ 20 000 chars, UTF-8; a file in which the sanitizer finds a secret
      is never sent to the model nor edited;
-   - path denylist: CI definitions (`.github/**`, `Jenkinsfile*`, `.gitlab-ci.yml`,
-     `.circleci/**`), secret-like files (`.env*`, `*.pem`, `*.key`, …), lockfiles, `CODEOWNERS`,
-     `.gitmodules`, `.gitattributes`, `.pre-commit-config.yaml`;
+   - allowed changes (`fixrules.py`): the guard lists what a fix may do, not what it may not. Two
+     changes are allowed, everything else is left to a human and only the diagnosis is sent:
+     1. **source code**, outside tests, tool settings, build files and scripts, without adding an
+        address, a network call, a command, text run as code, or a comment that silences a check;
+     2. **the version number** of a package or container image already declared in a manifest
+        (npm, Composer, pip, `pyproject.toml`, Cargo, Go, Bundler, Maven, Gradle, Dockerfile,
+        Compose). Version numbers are replaced in both texts, which must then be identical. An IP
+        address is not a version;
+   - the model is only offered files it may change. A test quoted by the log is shown read-only,
+     because the model needs it to correct the code;
+   - the original and the patched text are compared: what a file already contains never blocks a fix;
    - output: ≤ 3 files, ≤ 40 changed lines, `redact()` finds 0 secrets in the patched files and
-     in the diff, no `[REDACTED` placeholder, no bypass pattern (`UNSAFE_FIX`, moved to `rules.py`) in added
-     lines, no install script added or changed (npm `preinstall`, `install`, `postinstall`, `prepare`
-     and equivalents), no new command that hands downloaded content to an interpreter. The last two
-     apply to every editable file. They are pattern-based: they narrow what reaches the reviewer
-     and do not replace the review;
+     in the diff, no `[REDACTED` placeholder, no bypass pattern (`UNSAFE_FIX`) in added lines;
+   - what may be *added* to source code is still recognised by patterns. They are stricter than
+     needed, refuse some legitimate fixes, and do not replace the review. Four cases cannot be
+     decided by a pattern and are listed in the PR body for the reviewer: **an access check that was
+     removed, an exception that is swallowed, an expected answer that is hard-coded, a version older
+     than the previous one**;
    - volume: ≤ 1 open fix PR per base branch (`pr` mode, checked against GitHub),
      ≤ `PD_FIX_MAX_PER_DAY` (default 3) proposals per repository per 24 h (both modes).
 6. **Draft only, never merged by the agent.** The PR is opened with `draft: true`; if GitHub
    refuses a draft the agent aborts rather than opening a ready PR. The write module exposes no
    merge, approve, ready-for-review, label or comment operation. Title and commit message are
    deterministic templates; model text appears in the PR body only inside fenced blocks.
+   The Slack message is stored with the journal row before it is sent, and waits there if Slack
+   refuses it (same queue as alerts, ADR-0003): the address of an open PR is never lost.
 7. **Human validation = the GitHub review flow**, enforced server-side by owner settings:
    (a) the owner reads the draft diff, (b) approves the fork-PR workflow run
    (Settings › Actions › "Require approval for all external contributors"), (c) marks the PR

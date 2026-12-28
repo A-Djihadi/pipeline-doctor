@@ -28,7 +28,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 
 from . import tracing
-from .llm import chat
+from .llm import chat, normalize_diagnosis
 from .rules import classify as rules_classify
 from .rules import error_windows, grounding
 from .sanitizer import sanitize as sanitize_log
@@ -99,7 +99,8 @@ def diagnose(state: DiagState) -> DiagState:
                       prompt=prompt_client, metadata={"attempt": attempt}) as gen:
         try:
             diagnosis, meta = chat(system, state["context"])
-        except Exception as exc:  # Ollama injoignable, timeout, JSON invalide
+            diagnosis = normalize_diagnosis(diagnosis)
+        except Exception as exc:  # Ollama injoignable, timeout, JSON invalide ou inattendu
             if gen is not None:
                 gen.update(level="ERROR", status_message=str(exc))
             return {"attempts": attempt, "llm_error": str(exc)}

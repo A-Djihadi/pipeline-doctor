@@ -70,6 +70,13 @@ class ProposeModeTest(unittest.TestCase):
         self.assertEqual(json.loads(db[2]), ["src/main/java/App.java"])
         self.assertIsNotNone(db[3])
 
+    def test_cited_test_is_shown_to_the_model(self):
+        ask = mock.MagicMock(side_effect=fake_ask_ok)
+        files = {**FILES, "src/test/java/AppTest.java": "assertEquals(1, 2);\n"}
+        row, _, _ = _run_fix(self.conn, cleaned=LOG + "\nERROR AppTest.java:3", ask=ask, files=files, tree=dict.fromkeys(files, "100644"))
+        self.assertEqual(row["status"], "proposed")
+        self.assertIn("Read only\n=== src/test/java/AppTest.java\nassertEquals(1, 2);", ask.call_args[0][1])
+
     def test_fork_run_skip(self):
         run = dict(RUN, head_repository={"full_name": "other/repo"})
         row, send, ask = _run_fix(self.conn, run=run, ask=mock.MagicMock())
@@ -338,6 +345,8 @@ class TemplatesTest(unittest.TestCase):
         self.assertIn("abc123", body)
         self.assertIn("ev1", body)
         self.assertIn("How to validate", body)
+        for limit in ("access check", "exception", "expected answer", "older"):
+            self.assertIn(limit, body.split("### What the guards cannot see")[1])
         self.assertIn("````\nsum ``` @someone\n````", body)
 
 

@@ -92,6 +92,6 @@ WHERE run_id = ?1
 - The journal stays write-only-by-the-agent; the viewer is pure read. A `sqlite3` file locked
   or missing is handled as empty/error, never as a reason to write.
 - `status` remains an opaque string defined by the writer (agent): `diagnosed`, `llm_error`,
-  `notify_error`, `notify_failed`, `no_failed_job`, `rules_fallback`. The viewer displays and filters it, never
+  `notify_error`, `notify_failed`, `log_error`, `log_failed`, `no_failed_job`, `rules_fallback`. The viewer displays and filters it, never
   validates an enum.
 - No dependency is added; the stdlib-only CI (`unittest discover`) stays green.

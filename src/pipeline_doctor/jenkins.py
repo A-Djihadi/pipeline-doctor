@@ -77,15 +77,22 @@ def _request(url: str, user: str, token: str, accept: str, timeout: int = 60):
         raise _http_error(exc) from exc
 
 
-def list_failed_builds(base, job_path, user, token, per_job=10) -> list[int]:
-    """Numeros des builds termines en FAILURE, du plus recent au plus ancien."""
-    url = f"{job_url(base, job_path)}/api/json?tree=builds[number,result,building]"
+LISTED_BUILDS = 100    # `builds` ne contient que les 100 derniers builds (Job.getNewBuilds de Jenkins)
+
+
+def list_failed_builds(base, job_path, user, token, per_job=10, since=0) -> list[int]:
+    """Numeros des builds en FAILURE parmi les `per_job` derniers, du plus recent au plus ancien.
+
+    `since` (heure Unix) ecarte ceux qui se sont termines avant.
+    """
+    url = f"{job_url(base, job_path)}/api/json?tree=builds[number,result,building,timestamp,duration]"
     with _request(url, user, token, "application/json") as resp:
         data = json.loads(resp.read())
     builds = sorted(data.get("builds", []), key=lambda b: b.get("number", 0), reverse=True)
     out = []
     for b in builds[:per_job]:
-        if b.get("building") is False and b.get("result") == "FAILURE":
+        ended = (b.get("timestamp", float("inf")) + b.get("duration", 0)) / 1000
+        if b.get("building") is False and b.get("result") == "FAILURE" and ended >= since:
             out.append(int(b["number"]))
     return out
 

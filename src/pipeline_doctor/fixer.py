@@ -1,23 +1,24 @@
 """Logique pure du correctif (aucune I/O, aucun reseau, aucun acces a l'environnement).
 
 Le modele (Ollama) est un callable injecte `ask(system, user) -> dict`. Toutes les
-decisions deterministes (eligibilite, candidats, denylist, application, gardes)
+decisions deterministes (eligibilite, candidats, application, gardes)
 vivent ici, testables avec des dicts, sans dependance.
 """
 import difflib
-import fnmatch
+import math
 import re
 from dataclasses import dataclass
 
-from . import rules
+from . import fixrules, rules
 from .sanitizer import redact
 
 FIXABLE_CATEGORIES = frozenset({"compilation", "dependency", "tests"})
 MAX_FILES = 3
+MAX_READ_ONLY = 2
 MAX_FILE_CHARS = 20_000
 MAX_CHANGED_LINES = 40
 MIN_CONFIDENCE = 0.6
-FIX_PROMPT_VERSION = "fix-v1"
+FIX_PROMPT_VERSION = "fix-v2"
 BRANCH_PREFIX = "pipeline-doctor/fix-"
 
 
@@ -51,43 +52,17 @@ class Proposal:
 FIX_SYSTEM_PROMPT = """Tu es un ingenieur DevOps senior. On te donne le diagnostic d'un build CI en echec et
 le contenu exact de quelques fichiers du depot. Reponds UNIQUEMENT avec un objet JSON de cette forme :
 {"edits": [{"path": "...", "search": "...", "replace": "..."}], "summary": "...", "confidence": 0.0}
-- N'edite que les fichiers listes dans « Files you may edit ».
+- N'edite que les fichiers listes dans « Files you may edit ». Les tests de « Read only » servent a comprendre.
+- Deux changements sont permis : corriger du code source, ou changer le numero de version d'un paquet ou d'une
+  image deja declares. N'ajoute ni adresse, ni appel reseau, ni commande, ni commentaire qui desactive un controle.
 - « search » doit etre copie mot pour mot depuis le fichier et etre unique dans ce fichier.
 - Propose le plus petit changement qui supprime la cause racine.
 - Renvoie {"edits": []} si aucun changement sur et correct n'existe.
 - N'utilise jamais de contournement : pas de --force, --legacy-peer-deps, --no-verify,
   pas de tests ignores ou desactives, pas de verification TLS coupee, pas de chmod 777.
 - N'ajoute jamais d'identifiants, de tokens ni d'URL avec identifiants.
-- N'edite jamais la configuration CI.
+- N'edite jamais un test, un script ni la configuration du build, des outils ou de la CI.
 - « summary » est une phrase, « confidence » un nombre entre 0 et 1."""
-
-
-# ---------------------------------------------------------------- denylist
-
-_DENY_PATTERNS = (
-    ".github/*", ".gitlab-ci.yml", ".circleci/*", "jenkinsfile*",
-    "azure-pipelines*.yml", ".env*", "*.pem", "*.key", "*.p12", "*.pfx",
-    "id_rsa*", "id_ed25519*", "*secret*", "*credential*", "*.tfstate*",
-    "*kubeconfig*", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
-    "pnpm-lock.yaml", "poetry.lock", "pipfile.lock", "uv.lock", "cargo.lock",
-    "go.sum", "gemfile.lock", "composer.lock", "codeowners", ".gitmodules",
-    ".gitattributes", ".pre-commit-config.yaml",
-)
-
-
-def is_denied(path: str) -> bool:
-    """Chemin interdit (CI, secrets, lockfiles, ...), insensible a la casse."""
-    p = path.lower()
-    segments = p.split("/")
-    if p.startswith("/") or ".." in segments:
-        return True
-    if ".github" in segments or ".circleci" in segments:
-        return True
-    basename = segments[-1]
-    for pattern in _DENY_PATTERNS:
-        if fnmatch.fnmatch(p, pattern) or fnmatch.fnmatch(basename, pattern):
-            return True
-    return False
 
 
 # ---------------------------------------------------------------- candidats
@@ -95,23 +70,34 @@ def is_denied(path: str) -> bool:
 # Extensions reconnues comme fichiers de code/configuration editables.
 _EXT = (r"pyi|py|java|kts|kt|scala|groovy|jsx|mjs|cjs|js|tsx|ts|go|rs|rb|php|"
         r"cs|cc|cpp|c|hpp|h|swift|xml|json|toml|ya?ml|cfg|ini|txt|gradle|properties|sql")
-_PATH_TOKEN = re.compile(r"[\w./\\-]+\.(?:" + _EXT + r")")
+_PATH_RUN = re.compile(r"[\w./\\-]+")
+_PATH_EXT = re.compile(r"\.(?:" + _EXT + r")")
 
-_MANIFESTS = ("package.json", "requirements.txt", "pyproject.toml", "setup.cfg",
+_MANIFESTS = ("package.json", "requirements.txt", "pyproject.toml",
               "pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "Cargo.toml",
               "Gemfile", "composer.json")
 
 
-def _strip_linecol(token: str) -> str:
-    """Retire un suffixe `:<ligne>[:<col>]` ou `:[<l>,<c>]` (deja exclu du regex)."""
-    token = re.sub(r":\d+(?::\d+)?$", "", token)
-    token = re.sub(r":\[\d+,\d+\]$", "", token)
-    return token
+def _path_tokens(text: str):
+    """Suites de caracteres de chemin, coupees apres leur derniere extension connue.
+
+    Deux passes au lieu d'une seule regex : sur une longue suite sans extension, celle-ci
+    recommencait depuis chaque caractere.
+    """
+    for run in _PATH_RUN.finditer(text):
+        end = None
+        for ext in _PATH_EXT.finditer(run.group(), 1):    # 1 : au moins un caractere avant le point
+            end = ext.end()
+        if end:
+            yield run.group()[:end]
 
 
-def _map_token(token: str, index: dict) -> str | None:
-    """Resout un jeton vers un chemin d'arbre par plus long suffixe sur `/`."""
-    parts = token.split("/")
+def _map_token(token: str, index: dict, max_depth: int) -> str | None:
+    """Resout un jeton vers un chemin d'arbre par plus long suffixe sur `/`.
+
+    Un suffixe plus profond que l'arbre (`max_depth`) ne peut pas y figurer.
+    """
+    parts = token.rsplit("/", max_depth)[-max_depth:]
     for i in range(len(parts)):
         tail = "/".join(parts[i:])
         if tail in index:
@@ -122,58 +108,57 @@ def _map_token(token: str, index: dict) -> str | None:
     return None
 
 
-def candidate_paths(log: str, tree: dict[str, str], category: str) -> list[str]:
-    """Chemins du `tree` a proposer au modele, dans l'ordre de premiere apparition."""
+def _cited_paths(log: str, tree: dict[str, str]) -> list[str]:
+    """Fichiers ordinaires du `tree` cites par le log, ceux des lignes d'erreur d'abord."""
     index = {}
+    max_depth = max((path.count("/") + 1 for path in tree), default=1)
     for path in tree:
         parts = path.split("/")
         for i in range(len(parts)):
             index.setdefault("/".join(parts[i:]), []).append(path)
 
-    seen: list[str] = []
+    seen: dict[str, None] = {}    # ordonne, sans doublon
 
     def add_from(text: str) -> None:
-        for m in _PATH_TOKEN.finditer(text):
-            token = _strip_linecol(m.group(0)).replace("\\", "/")
-            mapped = _map_token(token, index)
-            if mapped and mapped not in seen:
-                seen.append(mapped)
+        for token in _path_tokens(text):
+            mapped = _map_token(token.replace("\\", "/"), index, max_depth)
+            if mapped:
+                seen.setdefault(mapped)
 
     add_from(rules.error_windows(log))
     add_from(log)
+    return [path for path in seen if tree[path] == "100644"]
 
+
+def candidate_paths(log: str, tree: dict[str, str], category: str) -> list[str]:
+    """Fichiers que le modele pourra modifier, dans l'ordre de premiere apparition."""
+    paths = _cited_paths(log, tree)
     if category == "dependency":
-        for manifest in _MANIFESTS:
-            if manifest in tree and manifest not in seen:
-                seen.append(manifest)
+        paths += [name for name in _MANIFESTS if tree.get(name) == "100644" and name not in paths]
+    return [path for path in paths if fixrules.is_editable(path)][:MAX_FILES]
 
-    out: list[str] = []
-    for path in seen:
-        if is_denied(path):
-            continue
-        if tree.get(path) != "100644":
-            continue
-        out.append(path)
-        if len(out) == MAX_FILES:
-            break
-    return out
+
+def read_only_paths(log: str, tree: dict[str, str]) -> list[str]:
+    """Tests cites par le log : le modele les lit pour corriger le code, sans pouvoir les modifier."""
+    return [path for path in _cited_paths(log, tree)
+            if fixrules.is_test(path) and fixrules.is_readable(path)][:MAX_READ_ONLY]
+
+
+def _has_secret(text: str) -> bool:
+    return redact(text)[1] > 0
+
+
+def without_secrets(fetched: dict[str, str | None]) -> dict[str, str]:
+    """Garde les fichiers UTF-8, bornes en taille et sans secret."""
+    return {path: text for path, text in fetched.items()
+            if text is not None and len(text) <= MAX_FILE_CHARS and not _has_secret(text)}
 
 
 def select_files(fetched: dict[str, str | None]) -> dict[str, str]:
-    """Garde les fichiers UTF-8, bornes en taille et sans secret."""
-    kept: dict[str, str] = {}
-    secret = False
-    for path, text in fetched.items():
-        if text is None:
-            continue
-        if len(text) > MAX_FILE_CHARS:
-            continue
-        if redact(text)[1] > 0:
-            secret = True
-            continue
-        kept[path] = text
+    """Fichiers a modifier. Leve FixRejected s'il n'en reste aucun."""
+    kept = without_secrets(fetched)
     if not kept:
-        if secret:
+        if any(text and len(text) <= MAX_FILE_CHARS and _has_secret(text) for text in fetched.values()):
             raise FixRejected("skipped", "secret_in_source")
         raise FixRejected("skipped", "no_candidate_files")
     return kept
@@ -181,8 +166,8 @@ def select_files(fetched: dict[str, str | None]) -> dict[str, str]:
 
 # ---------------------------------------------------------------- prompt
 
-def build_prompt(diagnosis: dict, log: str, files: dict[str, str]) -> str:
-    """Message utilisateur : diagnostic + fenetres d'erreur + fichiers editables."""
+def build_prompt(diagnosis: dict, log: str, files: dict[str, str], read_only: dict[str, str] | None = None) -> str:
+    """Message utilisateur : diagnostic, fenetres d'erreur, tests a lire, fichiers a modifier."""
     lines = [
         "Diagnostic",
         f"category: {diagnosis.get('category', '')}",
@@ -192,9 +177,11 @@ def build_prompt(diagnosis: dict, log: str, files: dict[str, str]) -> str:
         "Error lines (sanitized):",
         rules.error_windows(log)[-4000:],
     ]
-    for path, text in files.items():
-        lines.append(f"=== {path}")
-        lines.append(text.replace("\r\n", "\n").rstrip("\n"))
+    for title, group in (("Read only", read_only or {}), ("Files you may edit", files)):
+        if group:
+            lines += ["", title]
+        for path, text in group.items():
+            lines += [f"=== {path}", text.replace("\r\n", "\n").rstrip("\n")]
     return "\n".join(lines)
 
 
@@ -221,7 +208,9 @@ def parse_edits(obj: dict) -> tuple[list[Edit], str, float]:
     summary = " ".join(str(obj.get("summary") or "").splitlines())[:200]
     try:
         confidence = float(obj.get("confidence", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        confidence = 0.0
+    if not math.isfinite(confidence) or isinstance(obj.get("confidence"), bool):
         confidence = 0.0
     confidence = max(0.0, min(1.0, confidence))
     return edits, summary, confidence
@@ -290,7 +279,7 @@ def guard(original: dict[str, str], patched: dict[str, str], diff: str) -> None:
         raise FixRejected("rejected", "too_many_lines")
 
     for p in changed:
-        if is_denied(p):
+        if not fixrules.is_editable(p):
             raise FixRejected("rejected", "denied_path")
         text = patched[p]
         if redact(text)[1] > 0:
@@ -304,16 +293,10 @@ def guard(original: dict[str, str], patched: dict[str, str], diff: str) -> None:
         if rules.UNSAFE_FIX.search(line):
             raise FixRejected("rejected", "unsafe_fix")
 
-    # On compare les textes complets, pas les seules lignes ajoutees : une commande peut etre
-    # a cheval sur une ligne ancienne et une nouvelle. Ce qui existait deja ne bloque pas.
     for p in changed:
-        before, after = original.get(p, ""), patched[p]
-        as_json = rules.is_json(before) and rules.is_json(after)
-        if (rules.install_scripts(p, after, as_json=as_json)
-                - rules.install_scripts(p, before, as_json=as_json)):
-            raise FixRejected("rejected", "install_script")
-        if rules.remote_scripts(after) - rules.remote_scripts(before):
-            raise FixRejected("rejected", "remote_script")
+        reason = fixrules.refusal(p, original.get(p, ""), patched[p])
+        if reason:
+            raise FixRejected("rejected", reason)
 
 
 # ---------------------------------------------------------------- eligibilite
@@ -341,10 +324,10 @@ def eligibility(diagnosis: dict | None, log: str, *, source: str) -> str | None:
 
 # ---------------------------------------------------------------- pipeline
 
-def propose(diagnosis: dict, log: str, files: dict[str, str], ask) -> Proposal:
+def propose(diagnosis: dict, log: str, files: dict[str, str], ask, read_only: dict[str, str] | None = None) -> Proposal:
     """build_prompt -> ask -> parse -> apply -> diff -> guard -> Proposal."""
     try:
-        user = build_prompt(diagnosis, log, files)
+        user = build_prompt(diagnosis, log, files, read_only)
         obj = ask(FIX_SYSTEM_PROMPT, user)
     except Exception:
         raise FixRejected("no_fix", "llm_error") from None

@@ -49,8 +49,10 @@ To verify on the target instance (not guaranteed by the docs we checked):
 
 1. **Option 2 is the supported path.** A new stdlib module `jenkins.py` performs only `GET`
    requests:
-   - list builds: `GET {base}/{job_path}/api/json?tree=builds[number,result,building]`,
-     then sort by `number` descending and keep the newest `PD_JENKINS_PER_JOB` (default 10);
+   - list builds: `GET {base}/{job_path}/api/json?tree=builds[number,result,building,timestamp,duration]`,
+     then keep the failures that ended in the last 24 hours. Jenkins lists the 100 newest builds
+     only. On the very first pass of a job, keep the failures among the newest
+     `PD_JENKINS_PER_JOB` builds (default 10) instead; older ones are never announced (ADR-0003);
    - fetch the log: `GET {base}/{job_path}/{number}/consoleText`.
    A build is diagnosed iff `building is false` and `result == "FAILURE"`. `UNSTABLE` and
    `ABORTED` are ignored in v2 (parity with GitHub `conclusion == "failure"`).
