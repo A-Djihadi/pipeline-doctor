@@ -5,6 +5,7 @@ vers un message Slack. Ne leve jamais : toute exception inattendue devient une l
 `error` avec `reason = "exception:<ClassName>"`.
 """
 import json
+import sys
 import time
 from dataclasses import dataclass
 
@@ -126,8 +127,22 @@ def _payload(repo, run, status, reason, summary, diff, pr_url) -> dict:
                              status, reason, summary, diff, pr_url)
 
 
-def _send_fix(webhook, repo, run, status, reason, summary, diff, pr_url) -> None:
-    send(webhook, _payload(repo, run, status, reason, summary, diff, pr_url))
+def _record_and_announce(conn, webhook, repo, run, row, summary) -> None:
+    """Le message est garde dans la base avec la ligne du journal, puis efface une fois parti : une panne
+    de Slack ou un arret de l'agent ne perd ni l'annonce ni l'adresse de la PR."""
+    ref = str(run.get("id"))
+    if webhook:
+        payload = _payload(repo, run, row["status"], None, summary, row["diff"], row["pr_url"])
+        journal.queue_message(conn, journal.FIX_MESSAGE, ref, repo, {}, payload, row["status"])
+    journal.record_fix(conn, row)    # valide les deux ecritures
+    if webhook:
+        try:
+            send(webhook, payload)
+        except Exception as exc:
+            print(f"[agent] annonce du correctif en attente (run {ref}) : {exc}", file=sys.stderr)
+            return
+        journal.forget_pending(conn, journal.FIX_MESSAGE, ref)
+        conn.commit()
 
 
 def run_fix(conn, repo: str, run: dict, diagnosis: dict | None, source: str,
@@ -202,10 +217,7 @@ def run_fix(conn, repo: str, run: dict, diagnosis: dict | None, source: str,
             row = _row(repo, run, "proposed", files=list(proposal.files),
                        diff=proposal.diff, model=model)
 
-        _finish(conn, row, dry_run=False)
-        if webhook:
-            _send_fix(webhook, repo, run, row["status"], row.get("reason"),
-                      proposal.summary, proposal.diff, row.get("pr_url"))
+        _record_and_announce(conn, webhook, repo, run, row, proposal.summary)
         return row
 
     except FixRejected as exc:

@@ -7,6 +7,7 @@ pour ne jamais re-notifier le meme echec au passage suivant. L'historique
 Exceptions : les builds dont l'alerte n'est pas partie attendent dans `pending_alerts`, et sont repris
 depuis cette table meme s'ils ont quitte la liste lue par l'agent :
 - un message que Slack n'a pas accepte (`notify_error`, puis `notify_failed` apres `NOTIFY_DEADLINE`) ;
+- l'annonce d'un correctif, sur le meme principe ;
 - un log illisible (`log_error`), relu selon `RETRY_DELAYS`. Apres `LOG_DEADLINE`, l'alerte part sans
   diagnostic (`log_failed`).
 """
@@ -26,6 +27,7 @@ NOTIFY_FAILED = "notify_failed"    # abandon, etat final
 LOG_PENDING = "log_error"          # log illisible, sera repris
 LOG_FAILED = "log_failed"          # alerte partie sans diagnostic, etat final
 _PENDING = (NOTIFY_PENDING, LOG_PENDING)
+FIX_MESSAGE = "github_fix"         # `source` de l'annonce d'un correctif ; son statut est dans fix_proposals
 
 
 def _now() -> str:
@@ -93,7 +95,7 @@ def init(path: str) -> sqlite3.Connection:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS pending_alerts (
-            source       TEXT NOT NULL,         -- "github" | "jenkins"
+            source       TEXT NOT NULL,         -- "github" | "jenkins" | "github_fix"
             source_ref   TEXT NOT NULL,         -- run_id as text, or build_key
             scope        TEXT NOT NULL,         -- repo, or Jenkins base URL
             build        TEXT NOT NULL,         -- JSON: what is needed to read the log again
@@ -145,10 +147,11 @@ def is_processed(conn: sqlite3.Connection, run_id) -> bool:
 
 
 def set_status(conn: sqlite3.Connection, source, source_ref, status):
-    table, key = (("diagnostics", "run_id") if source == "github"
-                  else ("jenkins_diagnostics", "build_key"))
-    conn.execute(f"UPDATE {table} SET status = ?, processed_at = ? WHERE {key} = ?",
-                 (status, _now(), source_ref))
+    if source != FIX_MESSAGE:
+        table, key = (("diagnostics", "run_id") if source == "github"
+                      else ("jenkins_diagnostics", "build_key"))
+        conn.execute(f"UPDATE {table} SET status = ?, processed_at = ? WHERE {key} = ?",
+                     (status, _now(), source_ref))
     conn.commit()
 
 

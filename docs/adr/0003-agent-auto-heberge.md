@@ -40,6 +40,8 @@ tunnel ou un runner qui embarque Ollama sont possibles mais fragiles / non « on
    - *Log illisible* : le run est relu depuis la base (`log_error`) a 0, 5, 20, 55 et 120 minutes
      avec un passage toutes les 5 minutes. Au bout de 2 heures, l'alerte part sans diagnostic, avec
      le lien du build (`log_failed`). L'agent passe entre-temps aux runs suivants.
+   - *Annonce d'un correctif* (modes `propose` et `pr`) : meme file d'attente. La ligne de
+     `fix_proposals` garde son statut et l'adresse de la PR, meme si l'annonce est abandonnee.
    Limite : si Slack a recu le message mais que sa reponse se perd, l'alerte peut partir deux fois.
 5. **Declencheurs** : `--once` (cron) ou `--interval` (service systemd). Un verrou (`flock` sur
    `<PD_DB>.lock`) empeche deux passages simultanes sur la meme base, qui enverraient chaque alerte

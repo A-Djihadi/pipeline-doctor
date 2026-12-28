@@ -204,6 +204,79 @@ class NotifyRetryTest(RetryCase):
         self.assertEqual(self.statuses(), ["diagnosed"])
 
 
+class FixAnnouncementTest(RetryCase):
+    """The message about a fix waits in the journal too. The model, GitHub and the fork are replaced."""
+
+    URL = "https://github.com/o/r/pull/7"
+
+    def setUp(self):
+        super().setUp()
+        self.runs = [dict(self.runs[0], head_sha="abc", head_repository={"full_name": "o/r"})]
+        answer = {"edits": [{"path": "app.py", "search": "a = 1", "replace": "a = 2"}], "summary": "s", "confidence": 0.9}
+        self.open_pr = mock.Mock(return_value=(7, self.URL))
+        for target, name, value in (
+            (fixflow, "send", self.send), (fixflow, "_default_ask", lambda *a: answer), (fixflow.fixer, "eligibility", lambda *a, **k: None),
+            (fixflow.fixer, "candidate_paths", lambda *a: ["app.py"]), (fixflow.github, "branch_sha", lambda *a: "abc"),
+            (fixflow.github, "open_fix_prs", lambda *a: []), (fixflow.github, "get_tree", lambda *a: ({"app.py": "100644"}, False)),
+            (fixflow.github, "get_file", lambda *a: "a = 1\n"), (fixflow.github_write, "sync_fork", mock.Mock()),
+            (fixflow.github_write, "commit_files", mock.Mock()), (fixflow.github_write, "create_branch", mock.Mock()),
+            (fixflow.github_write, "open_draft_pr", self.open_pr),
+        ):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fixes(self):
+        with contextlib.closing(sqlite3.connect(self.db)) as conn:
+            return conn.execute("SELECT status, pr_url FROM fix_proposals").fetchall()
+
+    def messages(self):
+        return ["fix" if "a = 2" in json.dumps(call.args[1]) else "alert" for call in self.send.call_args_list]
+
+    def test_refused_message_leaves_later_once(self):
+        for mode, row in (("pr", ("pr_opened", self.URL)), ("propose", ("proposed", None))):
+            with self.subTest(mode=mode):
+                self.db += mode
+                settings = FixSettings(mode=mode, read_token="t", fork="bot/r", write_token="w")
+                self.send.side_effect = OSError("down")
+                self.github_pass(minutes=5, fix=settings)
+                self.github_pass(minutes=5, fix=settings)
+                self.assertEqual(self.fixes(), [row])
+                self.send.reset_mock(side_effect=True)
+                self.github_pass(minutes=5, fix=settings)
+                self.assertEqual(self.messages(), ["alert", "fix"])
+                self.assertEqual(self.URL in json.dumps(self.send.call_args.args[1]), mode == "pr")
+                self.github_pass(minutes=5, fix=settings)
+                self.assertEqual(self.send.call_count, 2)
+                self.assertEqual((self.fixes(), self.statuses()), ([row], ["diagnosed"]))
+        self.open_pr.assert_called_once()
+
+    def test_accepted_message_is_not_sent_again(self):
+        settings = FixSettings(mode="propose", read_token="t", fork=None, write_token=None)
+        for _ in range(3):
+            self.github_pass(minutes=5, fix=settings)
+        self.assertEqual(self.messages(), ["alert", "fix"])
+
+    def test_agent_killed_while_sending_keeps_the_address(self):
+        settings = FixSettings(mode="pr", read_token="t", fork="bot/r", write_token="w")
+        self.send.side_effect = [None, KeyboardInterrupt]
+        with self.assertRaises(KeyboardInterrupt):
+            self.github_pass(fix=settings)
+        self.send.reset_mock(side_effect=True)
+        self.github_pass(minutes=5, fix=settings)
+        self.assertEqual((self.messages(), self.fixes()), (["fix"], [("pr_opened", self.URL)]))
+
+    def test_abandoned_after_a_day_keeps_the_address(self):
+        settings = FixSettings(mode="pr", read_token="t", fork="bot/r", write_token="w")
+        self.send.side_effect = OSError("down")
+        self.github_pass(fix=settings)
+        self.github_pass(minutes=25 * 60, fix=settings)
+        self.send.reset_mock(side_effect=True)
+        self.github_pass(fix=settings)
+        self.send.assert_not_called()
+        self.assertEqual(self.fixes(), [("pr_opened", self.URL)])
+
+
 class UnreadableLogTest(RetryCase):
     """The agent runs every 5 minutes; an unreadable log is read five times within two hours."""
 

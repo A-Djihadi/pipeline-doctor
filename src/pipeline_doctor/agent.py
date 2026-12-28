@@ -28,6 +28,7 @@ base et chaque passage commence par la renvoyer, sans relire le log ni redemande
 diagnostic : `notify_error`, puis `notify_failed` (final) apres 24 heures. Un log illisible
 (`log_error`) est relu plusieurs fois, meme si le build a quitte la liste ; au bout de
 2 heures l'alerte part sans diagnostic (`log_failed`). Il ne bloque pas les autres runs.
+L'annonce d'un correctif attend de la meme facon si Slack la refuse.
 Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
 Un seul passage a la fois par base (verrou `<PD_DB>.lock`).
 """
@@ -42,7 +43,7 @@ from dataclasses import dataclass
 from .github import failed_job_ids, job_log, list_jobs, list_runs, run_url
 from .jenkins import LISTED_BUILDS, JenkinsError, build_url, check_base_url, console_log, list_failed_builds
 from .fixflow import FixSettings, run_fix
-from .journal import LOG_FAILED, LOG_PENDING, NOTIFY_DEADLINE, NOTIFY_FAILED, NOTIFY_PENDING
+from .journal import FIX_MESSAGE, LOG_FAILED, LOG_PENDING, NOTIFY_DEADLINE, NOTIFY_FAILED, NOTIFY_PENDING
 from .journal import due_logs, forget_pending, log_failure, message_failure, pending_messages, queue_message
 from .journal import end_first_pass, ignored_until
 from .journal import has_fix, is_build_processed, is_pending, is_processed, record, record_build, set_status
@@ -238,6 +239,7 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
         processed = 0
         if not dry_run:
             processed += _resend(conn, "github", repo, webhook)
+            _resend(conn, FIX_MESSAGE, repo, webhook)
             for pending in due_logs(conn, "github", repo):
                 processed += handle(pending.build["run"], pending.build["workflow"])
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - WINDOW))

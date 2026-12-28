@@ -15,6 +15,7 @@ kubeconfig
 *.kubeconfig
 *.sqlite
 *.db
+*.db.lock
 *.log
 !examples/*.log
 .idea/

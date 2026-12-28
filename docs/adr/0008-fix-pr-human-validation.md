@@ -88,6 +88,8 @@ repository, so the threat model changes:
    refuses a draft the agent aborts rather than opening a ready PR. The write module exposes no
    merge, approve, ready-for-review, label or comment operation. Title and commit message are
    deterministic templates; model text appears in the PR body only inside fenced blocks.
+   The Slack message is stored with the journal row before it is sent, and waits there if Slack
+   refuses it (same queue as alerts, ADR-0003): the address of an open PR is never lost.
 7. **Human validation = the GitHub review flow**, enforced server-side by owner settings:
    (a) the owner reads the draft diff, (b) approves the fork-PR workflow run
    (Settings › Actions › "Require approval for all external contributors"), (c) marks the PR
