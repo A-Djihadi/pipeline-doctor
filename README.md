@@ -14,7 +14,7 @@ Agent qui lit le log d'un build CI en echec et propose un diagnostic : cause pro
 ## Principes
 - **Lecture seule** envers la CI et le depot surveille : l'agent lit, il n'applique rien.
 - **Correctifs sur opt-in, jamais merges par l'agent** : en mode `pr`, l'agent ouvre une PR *draft* depuis un fork bot ; il ne peut pas la merger, l'approuver ni lancer sa CI lui-meme (ADR-0008).
-- **Secrets masques** avant tout envoi a un modele (tokens, mots de passe, cles AWS, URLs avec identifiants).
+- **Secrets masques** avant tout envoi a un modele : formats de jetons repris de gitleaks 8.30.1, mots de passe, en-tetes `Authorization`, cles privees, URLs avec identifiants. Le nettoyage reconnait des formes : il reduit le risque, sans garantie.
 - **Local only** : Ollama traite tous les diagnostics, aucun modele cloud (ni DeepSeek, ni Claude), aucune cle API cloud.
 - **Zero dependance** pour le coeur : bibliotheque standard Python uniquement. LangGraph et Langfuse sont un extra optionnel (`requirements-agent.txt`).
 

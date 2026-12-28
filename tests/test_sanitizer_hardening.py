@@ -42,8 +42,8 @@ class RunningTimeTest(unittest.TestCase):
 
     def test_private_key_block_is_masked_after_an_unterminated_one(self):
         begin, end = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
-        out, n = redact(f"a\n{begin}\nAAA\n{begin}\nBBB\n{end}\nb\n{begin}\ntail")
-        self.assertEqual((out, n), (f"a\n[REDACTED:private_key]\nb\n{begin}\ntail", 1))
+        out, n = redact(f"a\n{begin}\nAAA\n{begin}\nBBB\n{end}\nb\n{begin}\nthe tail")
+        self.assertEqual((out, n), (f"a\n[REDACTED:private_key]\n[REDACTED:private_key]\nb\n{begin}\nthe tail", 2))
 
 
 # Made-up values, assembled at runtime so that no literal looks like a real credential.
