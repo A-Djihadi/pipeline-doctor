@@ -1,311 +1,274 @@
-"""Quatre regles generales sur un correctif propose (stdlib, aucune I/O).
+"""Ce qu'un correctif propose a le droit de faire (stdlib, aucune I/O). Le reste revient a un humain (ADR-0008).
 
-Chaque fonction liste ce qu'un fichier contient deja : la garde compare le texte d'origine et le texte
-corrige, et refuse ce qui est nouveau. Un element deja present dans le fichier ne bloque donc pas.
-Filtre par motifs, au mieux : la relecture humaine reste le dernier controle (ADR-0008).
+1. Changer du code source, hors tests, reglages d'outils, fichiers de build et scripts, sans y ajouter
+   d'adresse, d'appel reseau, de commande, de texte execute ni de commentaire qui fait taire un controle.
+2. Changer le numero de version d'un paquet ou d'une image deja declares.
+
+La garde compare le texte d'origine et le texte corrige : ce que le fichier contient deja ne bloque pas.
+Les ajouts interdits dans du code sont reconnus par motifs, au mieux : la relecture humaine reste le
+dernier controle.
 """
-import ipaddress
+import json
 import re
+import tomllib
+from collections import Counter
 
-from .rules import command_lines, json_or_none, program, simple_commands, walk
+# ---------------------------------------------------------------- 1. fichiers permis
 
-_CODE_FILE = re.compile(r"(?i)\.(?:pyi?|[mc]?jsx?|tsx?|java|kts?|scala|groovy|gradle|go|rs|rb|php|cs|cc|cpp|c|hpp|h|swift)\Z")
-_YAML_FILE = re.compile(r"(?i)\.ya?ml\Z")
-# YAML : `cle: |` annonce un bloc de texte, pas un tube.
-_YAML_BLOCK = re.compile(r"(?m)^([ \t-]*[\w.\"'][\w.\"'-]*:[ \t]+)\|[+\-\d]*[ \t]*$")
-
-
-def _statements(path: str, text: str) -> list[str]:
-    """Une ligne par instruction ; pour du JSON, une ligne `cle: valeur` par valeur decodee."""
-    data = json_or_none(text)
-    if isinstance(data, (dict, list)):
-        return [line for key, value in walk(data) if not isinstance(value, (dict, list))
-                for line in f"{key or ''}: {value}".split("\n")]
-    if _YAML_FILE.search(path):
-        text = _YAML_BLOCK.sub(r"\1", text)
-    return command_lines(text)
+_SOURCE = re.compile(r"(?i)\.(?:pyi?|[mc]?[jt]sx?|java|kt|scala|go|rs|rb|php|cs|cc|cpp|c|hpp|h|swift)\Z")
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_TEST_WORDS = {"test", "tests", "testing", "testdata", "unittest", "unittests", "conftest", "spec", "specs", "fixture", "fixtures",
+               "mock", "mocks", "snapshots", "cypress", "playwright"}
+_TEST_NAME = re.compile(r"(?:\A|[/._-])e2e(?:[/._-]|\Z)|[a-z]IT\.\w+\Z")
+_TOOL_FILE = re.compile(
+    r"(?i)(?:\A|/)(?:(?:setup|extconf|conf|build|noxfile|fabfile|dangerfile|magefile|gulpfile|gruntfile)\.\w+|Package\.swift"
+    r"|(?:jest|vitest|karma|webpack|rollup|babel|eslint)[.-][\w.-]+|[\w.-]+\.conf(?:ig)?\.\w+)\Z")
+_SCRIPT_DIRECTORY = re.compile(r"(?i)\A(?:bin|tools|build|ci|hack)/|(?:\A|/)(?:scripts?|buildSrc)/")
+_PRIVATE = re.compile(r"(?i)\A/|(?:\A|/)\.|secret|credential")    # `..`, fichiers caches, identifiants
 
 
-def _in_command(path: str, line: str, position: int) -> bool:
-    """Dans du code source, `|` et `||` ne sont des commandes qu'a l'interieur d'une chaine."""
-    return not _CODE_FILE.search(path) or bool(re.search(r"[\"'`]", line[:position]))
+def is_test(path: str) -> bool:
+    return bool(_TEST_NAME.search(path)) or any(word.lower() in _TEST_WORDS for word in _WORD.findall(path))
 
 
-# ---------------------------------------------------------------- 1. adresse reseau nouvelle
-
-_NAME = r"(?:[\w-]+\.)+[A-Za-z][\w-]*|\d{1,3}(?:\.\d{1,3}){3}"
-_AUTHORITY = re.compile(r"://([^\s/?#\\\"'`<>|;,()]*)(/?)")
-_OTHER_ADDRESSES = (
-    re.compile(rf"(?<![\w.-])[\w.-]+@({_NAME}):(?=[\w~/])"),              # git@hote:chemin
-    re.compile(rf"(?<![\w:/*])//({_NAME})(?=[:/])"),                      # //registre/:_authToken
-    re.compile(r"/dev/(?:tcp|udp)/([^/\s\"']+)"),
-)
-_HOST_SETTING = re.compile(
-    rf"(?i)(?:host|registry|proxy|mirror|index|endpoint|server|ur[il]|domain|upstream|remote|address)[\"']?[ \t]*[=:][ \t]*"
-    rf"([\"']?)({_NAME})(?=[:/\s\"',}}]|\Z)(?<!\.js)(?<!\.ts)(?<!\.py)(?<!\.json)(?<!\.html)")
-_NETWORK_PROGRAMS = {"curl", "wget", "aria2c", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "nc", "ncat",
-                     "netcat", "telnet", "ssh", "scp", "sftp", "rsync", "ping", "socat"}
-_HOST_WORD = re.compile(rf"(?:[^@/\s]+@)?({_NAME})(:\d+)?([:/].*)?\Z")
-_FILE_OPTION = re.compile(r"--[a-z-]+\Z|-\w*[oOTdKEFbcAeiHPw]\Z")
+def is_readable(path: str) -> bool:
+    """Code source ou test que le modele peut lire."""
+    return bool(_SOURCE.search(path)) and not _PRIVATE.search(path)
 
 
-def _is_local(host: str) -> bool:
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
+def is_editable(path: str) -> bool:
+    if _manifest(path):
+        return not _PRIVATE.search(path) and not is_test(path.rpartition("/")[0])
+    return is_readable(path) and not (is_test(path) or _TOOL_FILE.search(path) or _SCRIPT_DIRECTORY.search(path))
+
+
+# ---------------------------------------------------------------- 2. changement de version
+# Les numeros de version sont remplaces par `#` dans les deux textes, qui doivent devenir identiques.
+# Un numero ne compte que la ou le format declare un paquet ou une image.
+
+_V = (r"(?!\d{1,3}(?:\.\d{1,3}){3}(?![\w.]))"    # une adresse IP n'est pas une version
+      r"\d{1,9}(?:\.\d{1,9}){0,4}(?:[-.]?(?:alpha|beta|rc|a|b|dev|post|pre|preview|next|canary)[-.]?\d{0,9}){0,2}(?!\w)")
+_ANY_VERSION = re.compile(rf"(?<![\w.])(v?){_V}")
+_REQUIREMENT = re.compile(
+    rf"(?m)^[ \t]*+[\w.-]++(?:\[[\w ,.-]*\])?[ \t]*+(?:,?[ \t]*+[<>=!~]{{1,3}}[ \t]*+{_V}(?:\.\*)?[ \t]*+)+")
+_COMPARED = re.compile(rf"([<>=!~][ \t]*){_V}")
+_NOT_A_RANGE = re.compile(r"[^\s^~<>=!|,#.*xv-]")
+_JSON_SECTION = re.compile(r"(?i)dependencies\Z|\A(?:overrides|resolutions|require|require-dev)\Z")
+_TOML_SECTION = re.compile(r"(?i)dependencies\Z|\A(?:dependency-groups|requires)\Z")
+_PLATFORMS = ("python", "php")    # contrainte sur le langage, pas un paquet
+
+
+def _requirements(text: str) -> str:
+    return _REQUIREMENT.sub(lambda m: _COMPARED.sub(r"\1#", m.group()), text)
+
+
+def _mask_section(value):
+    if isinstance(value, dict):
+        return {k: v if k in _PLATFORMS else _mask_section(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_section(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    masked = _ANY_VERSION.sub(r"\1#", value)
+    return masked if "#" in masked and not _NOT_A_RANGE.search(masked) else _requirements(value)
+
+
+def _mask_tables(table, section, nested):
+    if not isinstance(table, dict):
+        return table
+    return {k: _mask_section(v) if section.search(k) else _mask_tables(v, section, nested) if nested(k) else v
+            for k, v in table.items()}
+
+
+def _json(text: str):
+    return _mask_tables(json.loads(text), _JSON_SECTION, lambda key: key == "pnpm")
+
+
+def _toml(text: str):
+    return _mask_tables(tomllib.loads(text), _TOML_SECTION, lambda key: True)
+
+
+def _after(*patterns: str):
+    """Masque le numero qui suit le premier groupe de chaque motif."""
+    compiled = [re.compile(pattern) for pattern in patterns]
+
+    def mask(text: str) -> str:
+        for pattern in compiled:
+            text = pattern.sub(r"\1#", text)
+        return text
+    return mask
+
+
+_GEM = re.compile(rf"""(?m)^[ \t]*gem[ \t]+(['"])[\w.-]+\1(?:,[ \t]*(['"])[~<>=! ]*{_V}\2)+""")
+_GEM_VERSION = re.compile(rf"""(['"][~<>=! ]*){_V}(?=['"])""")
+_IMAGE = r"[\w./-]+(?::\d+/[\w./-]+)?:"
+_MANIFESTS = tuple((re.compile(rf"(?i)(?:\A|/)(?:{name})\Z"), mask) for name, mask in (
+    (r"package\.json|composer\.json", _json),
+    (r"pyproject\.toml|Cargo\.toml", _toml),
+    (r"[\w.-]*(?:requirements|constraints)[\w.-]*\.(?:txt|in)|requirements/[\w.-]+\.(?:txt|in)", _requirements),
+    (r"go\.mod", _after(rf"(?m)^([ \t]*(?:require[ \t]+)?[\w-]+\.[\w./~-]+[ \t]+v){_V}(?=(?:\+incompatible)?[ \t]*(?://.*)?$)")),
+    (r"Gemfile", lambda text: _GEM.sub(lambda m: _GEM_VERSION.sub(r"\1#", m.group()), text)),
+    (r"pom\.xml", _after(
+        r"(<(?:dependency|plugin|parent|extension)>\s*+(?:<groupId>[^<>]*</groupId>\s*+)?<artifactId>[^<>]*</artifactId>\s*+<version>)"
+        rf"{_V}(?=[\w.-]*</version>)",
+        rf"(<(?!java|jdk)(?:[\w.-]+[.-]version|version[.-][\w.-]+)>){_V}(?=[\w.-]*</)")),
+    (r"build\.gradle(?:\.kts)?", _after(
+        rf"""(['"][\w.-]+:[\w.-]+:){_V}(?=[\w.-]*['"])""",
+        rf"""(\b(?:id|kotlin)[ (]+['"][\w.-]+['"]\)?[ \t]+version[ \t]+['"]){_V}(?=[\w.-]*['"])""")),
+    (r"(?:Dockerfile|Containerfile)(?:\.[\w-]+)?|[\w-]+\.Dockerfile", _after(
+        rf"(?mi)^(FROM[ \t]+(?:--platform=\S+[ \t]+)?{_IMAGE}){_V}(?=[\w.-]*(?:[ \t]+AS[ \t]+[\w.-]+)?[ \t]*$)")),
+    (r"(?:docker-)?compose[\w.-]*\.ya?ml", _after(
+        rf"""(?m)^([ \t]*(?:-[ \t]+)?image:[ \t]*['"]?{_IMAGE}){_V}(?=[\w.-]*['"]?[ \t]*(?:#.*)?$)""")),
+))
+
+
+def _manifest(path: str):
+    return next((mask for name, mask in _MANIFESTS if name.search(path)), None)
+
+
+def _only_versions_change(mask, before: str, after: str) -> bool:
+    if _ANY_VERSION.sub(r"\1#", before) != _ANY_VERSION.sub(r"\1#", after):
+        return False
     try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
+        return mask(before) == mask(after)
+    except (ValueError, RecursionError):    # JSON ou TOML illisible
         return False
-    return address.is_loopback or address.is_unspecified
 
 
-def _host(authority: str) -> str:
-    host = authority.rsplit("@", 1)[-1].lower()
-    host = host[1:].split("]")[0] if host.startswith("[") else host.split(":")[0]
-    return host.rstrip(".")
+# ---------------------------------------------------------------- 3. ajouts interdits dans du code
+
+_ADDRESS = re.compile(
+    r"""(?i)://[^\s/?#"'`<>|;,()]*"""
+    r"""|["'`]//[\w.-]+"""
+    r"|(?<![\w.-])[\w.-]+@[\w-]+\.[\w.-]+:"
+    r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])"
+    r"""|(?:host|hostname|proxy|endpoint|server|ur[il]|domain|registry|address)["']?[ \t]*[=:][ \t]*["'`](?:[\w-]+\.)+[a-z]{2,}(?=[:/"'`])"""
+    r"(?<!\.js)(?<!\.ts)(?<!\.py)(?<!\.json)(?<!\.html)")
+
+# Une ligne qui importe un module, ou une ligne d'un bloc `import (...)` de Go.
+_IMPORT = re.compile(
+    r"""^\s*(?:import|from|use|using|extern|require(?:_once|_relative)?|#\s*include)\b|\b(?:require|import)\s*\("""
+    r"""|^\s*(?:[\w.]+\s+)?"[\w./-]+"\s*$""")
+_PLAIN_IMPORT = re.compile(r"""\s*(?:import\s+)?["']?([\w./]+)["']?;?\s*\Z""")
+_NETWORK_MODULE = re.compile(
+    r"(?:\b(?:import|from)\s+|,\s*)(?:urllib3?(?!\.parse)|requests|httpx|http\.client|aiohttp|socket|socketserver|ftplib|smtplib|telnetlib|"
+    r"paramiko|websockets?|pycurl|xmlrpc)\b"
+    r"""|["'](?:node:)?(?:https?|http2|net|tls|dgram|ws|got|axios|undici|superagent|request|node-fetch|open-uri|faraday|httparty|rest-client|"""
+    r"""socket|net/(?!url["'])[\w/.-]+|crypto/tls|golang\.org/x/net[\w/.-]*)["']"""
+    r"|\b(?:java\.net\.(?!URI\b|URLEncoder|URLDecoder)|javax\.net\b|java\.nio\.channels|okhttp3|retrofit2|org\.apache\.http|io\.ktor\.client|"
+    r"std::net|tokio::net|reqwest|hyper|ureq|System\.Net\b|GuzzleHttp)|<(?:curl/|sys/socket|netdb|winsock)")
+_NETWORK_CALL = re.compile(
+    r"\b(?:requests|httpx|axios|got|superagent|undici|reqwest|ureq|Faraday|HTTParty|RestClient|https?|net|tls|dgram|urllib3|aiohttp|smtplib|"
+    r"ftplib|socket)\s*(?:\.|::)\s*(?:get|post|put|patch|delete|head|request|options|Get|Post|PostForm|Head|Dial\w*|Listen\w*|NewRequest\w*|"
+    r"connect|createConnection|createSocket|create_connection|socket|Socket|Session|Client\w*|AsyncClient|PoolManager|SMTP\w*|FTP\w*|stream|blocking)\b"
+    r"|\b(?:urlopen|urlretrieve|HTTPS?Connection|XMLHttpRequest|WebSocket|EventSource|sendBeacon|openConnection|openStream|HttpClient|"
+    r"HttpURLConnection|RestTemplate|WebClient|WebRequest|OkHttpClient|TcpClient|TcpStream|UdpSocket|TCPSocket|UDPSocket|ServerSocket|"
+    r"DatagramSocket|URLSession|SoapClient|p?fsockopen|stream_socket_client|curl_\w+|getaddrinfo|gethostbyname|Net::HTTP|URI\.open|new\s+Socket)\b"
+    r"|(?:(?<![\w.])|\b(?:window|globalThis|self)\.)fetch\s*\(|\b(?:axios|got)\s*\(")
+
+_COMMAND_MODULE = re.compile(
+    r"(?:\b(?:import|from)\s+|,\s*)(?:subprocess|pty|pexpect|popen2)\b|\bfrom\s+os\s+import\b.*\b(?:system|popen|exec\w+|spawn\w+)"
+    r"""|["'](?:node:)?(?:child_process|shelljs|execa|cross-spawn|zx|node-pty|os/exec|open3|pty)["']"""
+    r"|\b(?:std::process|tokio::process|sys\.process)\b")
+_COMMAND = re.compile(
+    r"\bos\.(?:system|popen|exec\w+|spawn\w+|posix_spawn\w*|startfile|StartProcess)\b"
+    r"|\bsubprocess\.(?!CalledProcessError|SubprocessError|TimeoutExpired|PIPE|DEVNULL|STDOUT)\w+|\bPopen\b|\bcreate_subprocess_\w+|\bpty\.spawn\b"
+    r"|\bchild_process\b|\b(?:exec|spawn|execFile)Sync\b|\bexecFile\b|\bexeca\b|(?<![\w.:>$])spawn\s*\(|\b(?:Deno|Bun)\.(?:run|Command|spawn\w*|\$)"
+    r"|\bgetRuntime\b|\bProcessBuilder\b|\bexec\.Command\w*|\bsyscall\.(?:Exec|ForkExec|StartProcess)\b|\bCommand::new\b"
+    r"|(?<![\w$])(?<!platform\.)(?:system|popen|shell_exec|passthru|proc_open|pcntl_exec|posix_spawnp?|exec[lv]p?e?|WinExec|ShellExecute\w*)\s*\("
+    r"|\b(?:Kernel|IO|Open3|PTY)\.(?:system|popen\w*|spawn|exec|capture\w*|pipeline\w*)|%x[({\[]|\bProcess\.(?:Start|spawn)\b|\bProcessStartInfo\b")
+_METHOD_EXEC = re.compile(r"\.exec\s*\(")    # `regex.exec(...)` est courant : voir `_commands`
+_BACKTICKS = re.compile(r"(?m)^(?![ \t]*(?:#|//|\*))[^`\n]*(`[^`\n]*`)")
+_EXECUTED_TEXT = re.compile(
+    r"(?<![\w.$>:])(?:eval\b|exec\s*\()|\b(?:window|globalThis|builtins|Kernel)\.(?:eval|exec)\b|[\"']eval[\"']"
+    r"|(?<![\w.])(?:compile|Function)\s*\(|\bnew\s+Function\b|\.constructor\s*\(|\brequire\s*\(\s*+(?![\"'`])"
+    r"|\b(?:__import__|__builtins__|import_module|create_function|defineClass|dlopen|GroovyShell|ObjectInputStream|ScriptEngine\w*)\b"
+    r"|\b(?:pickle|marshal|dill|cloudpickle)\.loads?\b|\b(?:runpy|ctypes)\.|\byaml\.(?:unsafe_)?load\s*\(|\bunserialize\s*\(|\bAssembly\.Load"
+    r"|\bgetattr\s*\(\s*(?:os|sys|subprocess|builtins)\b|\bvm\.(?:run\w+|Script|compileFunction)\b|\bset(?:Timeout|Interval)\s*\(\s*[\"'`]"
+    r"|\b(?:instance|class|module)_eval\b|//go:(?:generate|linkname)|#cgo\b")
+_SILENCED = re.compile(
+    r"(?i)(?:@ts-(?:nocheck|ignore|expect-error)|\btype:\s*ignore|\bno(?:qa|sec|sonar|lint\w*|semgrep|inspection)\b|\bpragma:?\s*no\b"
+    r"|#\s*pragma\s+warning|\b(?:istanbul|[cv]8)\s+ignore|@(?:file:)?\s*suppress|\[\s*suppress|#!?\[\s*(?:allow|expect)\b|codeCoverageIgnore"
+    # Forme generale d'une directive : `outil: ignore`, `outil-disable-next-line`.
+    r"|(?:#|//|/\*)\s*@?[\w-]{1,30}?\s?[:-]\s?[\w-]{0,20}?(?:ignore|disable|expect|suppress|skip|allow|exclude|off\b|basic\b)).*")
+_INLINE_TESTS = re.compile(r"#\[\s*(?:cfg\s*\(\s*test|(?:\w+::)?test)\b")    # Rust : tests dans le fichier source
 
 
-def hosts(path: str, text: str) -> set[str]:
-    """Hotes cites dans un fichier, machine locale exceptee. `` : adresse assemblee dans le code."""
-    lines = _statements(path, text)
-    flat = "\n".join(lines).replace("\\/", "/")
-    found = {_host(authority) for authority, slash in _AUTHORITY.findall(flat) if authority or not slash}
-    for pattern in _OTHER_ADDRESSES:
-        found.update(host.lower() for host in pattern.findall(flat))
-    found.update(host.lower() for quote, host in _HOST_SETTING.findall(flat) if quote or not _CODE_FILE.search(path))
-    for line in lines:
-        for words in simple_commands(line):
-            start = next((i for i, word in enumerate(words) if program(word) in _NETWORK_PROGRAMS), None)
-            if start is None or not _in_command(path, line, line.find(words[start])):
-                continue
-            for previous, word in zip(words[start:], words[start + 1:]):
-                match = _HOST_WORD.match(word)
-                # `-o data.json` : la valeur d'une option, sans port ni chemin, est un fichier.
-                if match and not (_FILE_OPTION.match(previous) and not match.group(2) and not match.group(3)):
-                    found.add(match.group(1).lower())
-    return {host for host in found if not _is_local(host)}
-
-
-# ---------------------------------------------------------------- 2. interpreteur nourri par un tube
-
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "csh", "tcsh", "fish"}
-_LANGUAGES = {"node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "pwsh", "powershell"}
-_ALWAYS = {"iex", "invoke-expression"}
-_LAUNCHERS = {"sudo", "doas", "env", "nohup", "command", "time", "busybox", "xargs", "exec", "timeout", "nice", "stdbuf"}
-_STDIN = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
-_OPTIONS_WITH_VALUE = {"-o", "+o", "-O", "+O", "-W", "-X", "-I", "--require", "--rcfile", "--init-file"}
-_STDIN_MODULES = {"code", "pdb", "asyncio"}    # `python -m code` lit du code sur son entree
-_INLINE = {"python": "c", "perl": "eE", "ruby": "e", "php": "rf", "lua": "e", "node": "ep", "nodejs": "ep"}
-
-
-def _is_interpreter(name: str) -> bool:
-    return name in _SHELLS or name in _LANGUAGES or name in _ALWAYS or re.fullmatch(r"python[\d.]*", name) is not None
-
-
-def _interpreter(words: list[str]) -> tuple[str, list[str], bool] | None:
-    """(interpreteur, arguments, lance par xargs), lanceurs (`sudo -u x`) et variables retires."""
-    xargs, previous = False, ""
-    launched = False
-    for i, word in enumerate(words):
-        name = word.rsplit("/", 1)[-1]
-        if _is_interpreter(name) or name.lower() in _ALWAYS:
-            return name.lower(), words[i + 1:], xargs
-        if word.startswith("$"):
-            return "$", words[i + 1:], xargs
-        if name in _LAUNCHERS:
-            launched, xargs = True, xargs or name == "xargs"
-        elif not (re.match(r"\w+=", word) or (launched and (word[0] in "-0123456789" or previous.startswith("-")))):
-            return None
-        previous = word
-    return None
-
-
-def _reads_code_from_stdin(words: list[str]) -> bool:
-    found = _interpreter(words)
-    if found is None:
-        return bool(words) and words[0] in (".", "source") and not _STDIN.isdisjoint(words)
-    name, args, xargs = found
-    if name in _ALWAYS or name == "$":
-        return True
-    shell = name in _SHELLS
-    inline = "c" if shell else _INLINE.get("python" if name.startswith("python") else name, "")
-    skip = False
-    for i, arg in enumerate(args):
-        if skip:
-            skip = False
-        elif arg in _STDIN:
-            return True
-        elif re.match(r"\d?[<>]", arg):
-            skip = arg[-1] in "<>"
-        elif arg in ("--version", "--help", "--eval", "--print"):
-            return False
-        elif arg[0] in "-+":
-            letters = arg[1:] if not arg.startswith("--") else ""
-            if arg in _OPTIONS_WITH_VALUE:
-                skip = True
-            elif shell and "s" in letters:
-                return True
-            elif any(letter in letters for letter in inline):
-                return shell and xargs
-            elif name.startswith("python") and "m" in letters:
-                module = letters.split("m", 1)[1] or (args[i + 1] if i + 1 < len(args) else "")
-                return module in _STDIN_MODULES or not module
-        elif not (name in ("deno", "bun") and arg == "run"):
-            return False    # un fichier : le tube lui apporte des donnees
-    return True
-
-
-def piped_interpreters(path: str, text: str) -> set[str]:
-    """Commandes ou un tube alimente un interpreteur qui lira son entree comme du code."""
-    found = set()
-    code = _CODE_FILE.search(path)
-    for line in _statements(path, text):
-        if "|" not in line or re.match(r"[\w|*.\- ]+\)", line):    # motif de `case`
+def _imports(module: re.Pattern, before: str, after: str) -> bool:
+    """Un module sensible est importe. Un import simple qui manquait au fichier est accepte."""
+    known = set(before.split("\n"))
+    for line in after.split("\n"):
+        if line in known or not _IMPORT.search(line) or not module.search(line):
             continue
-        flat = line.replace("||", ";;").replace("|&", "| ")
-        quote = re.search(r"[\"'`]", flat)
-        for pipe in re.finditer(r"\|([^|]*)", flat):
-            before, after = flat[max(0, pipe.start() - 200):pipe.start()], pipe.group(1)
-            if re.search(r"[\"'][^\s\"']*\Z", before) and after[:1].strip():    # "bash|sh" : une expression reguliere
-                continue
-            if code and (not (quote and quote.start() < pipe.start()) or re.match(r"\s*([\"'])\w+\1", after)):
-                continue    # union de types : `string | Node`, `'node' | 'python'`
-            if re.match(r"\s*\$(?!\{?SHELL\b)" if code else r"\$(?!\{?SHELL\b)", after):
-                continue    # texte a trous : `${a}|${b}`
-            commands = simple_commands(after)
-            group = re.match(r"\s*[({]", after)
-            if any(_reads_code_from_stdin(words) for words in (commands if group else commands[:1])):
-                found.add(line)
-                break
+        plain = _PLAIN_IMPORT.match(line)
+        name = plain.group(1).rsplit("/", 1)[-1] if plain else ""
+        last = name.rsplit(".", 1)[-1]
+        name = last if last[:1].isupper() else name
+        if not name or not re.search(rf"\b{re.escape(name)}\b\s*[.(]", before):
+            return True
+    return False
+
+
+def _calls(pattern: re.Pattern, text: str) -> Counter:
+    """Chaque appel avec ses arguments, espaces retires : changer un argument donne un autre appel."""
+    found, position = Counter(), 0
+    while match := pattern.search(text, position):
+        line_end = text.find("\n", match.end())
+        position = end = line_end if line_end >= 0 else len(text)
+        opening = text.find("(", match.start(), end)
+        if opening >= 0:
+            depth = 0
+            for parenthesis in re.finditer(r"[()]", text[opening:opening + 2000]):
+                depth += 1 if parenthesis.group() == "(" else -1
+                if depth == 0:
+                    end = opening + parenthesis.end()
+                    position = max(match.end(), end)
+                    break
+            else:
+                position = end = max(end, min(opening + 2000, len(text)))
+        found["".join(text[match.start():end].split())] += 1
     return found
 
 
-# ---------------------------------------------------------------- 3. image ou module d'un autre nom
-
-_FROM = re.compile(r"(?i)^FROM[ \t]+(?:--\S+[ \t]+)*(\S+)(?:[ \t]+AS[ \t]+(\S+))?")
-_COPY_FROM = re.compile(r"(?i)^(?:COPY|ADD|RUN)[ \t].*?(?:--from=|,from=)([^\s,]+)")
-_ARG = re.compile(r"(?i)^ARG[ \t]+(\w+)=(\S+)")
-_IMAGE = re.compile(r"(?:^|[\s{,-])[\"']?image[\"']?[ \t]*:[ \t]*[\"']?([^\s\"',}#]+)")
-_CONTAINER = re.compile(r"(?<![\w-])(?:docker|podman|nerdctl)(?:\.exe)?[ \t]+([^\n;&|]*)")
-_WORD = re.compile(r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+")
-_CONTAINER_COMMANDS = {"run", "pull", "create"}
-_CONTAINER_FLAGS = re.compile(
-    r"-[ditqP]+\Z|--(?:rm|init|privileged|detach|interactive|tty|read-only|publish-all|no-healthcheck|quiet|"
-    r"oom-kill-disable|disable-content-trust|all-tags)\Z")
-_GO_REPLACE = re.compile(r"^(?:replace[ \t]+)?(\S+)(?:[ \t]+v\S+)?[ \t]+=>[ \t]+(\S+)")
+def _commands(path: str, text: str) -> Counter:
+    found = _calls(_COMMAND, text)
+    if "child_process" in text or "getRuntime" in text:
+        found += _calls(_METHOD_EXEC, text)
+    if path.lower().endswith((".rb", ".php")):
+        found.update(_BACKTICKS.findall(text))
+    return found
 
 
-def _image_name(reference: str) -> str:
-    """Nom sans version : `registre:5000/app:1@sha256:...` -> `registre:5000/app`."""
-    name = reference.strip("\"'").split("@", 1)[0]
-    head, slash, last = name.rpartition("/")
-    name = head + slash + (last if last.startswith("$") and ":-" in last else last.split(":", 1)[0])
-    return name.removeprefix("docker.io/").removeprefix("library/")
+def _tests_part(text: str) -> str:
+    start = _INLINE_TESTS.search(text)
+    return text[start.start():] if start else ""
 
 
-def _container_image(arguments: str) -> str | None:
-    """Image de `docker run [options] image ...`."""
-    arguments = re.sub(r"\$\([^()]*\)|`[^`]*`", "$_", arguments)
-    words = iter([word.strip("\"'") for word in _WORD.findall(arguments)])
-    for word in words:    # options globales (`-H tcp://...`), puis la commande
-        if word in _CONTAINER_COMMANDS:
-            break
-        if word in ("-H", "-c", "-l", "--host", "--context", "--config", "--log-level"):
-            next(words, None)
-        elif not word.startswith("-") and word not in ("container", "image"):
-            return None
-    for word in words:
-        if not word.startswith("-"):
-            return word
-        if "=" not in word and not _CONTAINER_FLAGS.match(word):
-            next(words, None)
+def _forbidden_addition(path: str, before: str, after: str) -> str | None:
+    def added(listing) -> bool:
+        return bool(listing(after) - listing(before))
+
+    if path.lower().endswith(".rs") and _tests_part(before) != _tests_part(after):
+        return "test_changed"
+    if added(lambda text: set(_ADDRESS.findall(text.replace("\\/", "/").lower()))):
+        return "new_address"
+    if _imports(_COMMAND_MODULE, before, after) or added(lambda text: _commands(path, text)):
+        return "command"
+    if _imports(_NETWORK_MODULE, before, after) or added(lambda text: Counter(_NETWORK_CALL.findall(text))):
+        return "network_call"
+    if added(lambda text: _calls(_EXECUTED_TEXT, text)):
+        return "executed_text"
+    if added(lambda text: Counter(_SILENCED.findall(text))):
+        return "silenced_check"
     return None
 
 
-def sources(path: str, text: str) -> set[str]:
-    """Noms des images de conteneur et des modules Go de remplacement."""
-    name = path.lower().rsplit("/", 1)[-1]
-    found: set[str] = set()
-    if name in ("go.mod", "go.work"):
-        for line in command_lines(text):
-            match = _GO_REPLACE.match(line)
-            if match and match.group(1) != match.group(2) and not match.group(2).startswith("."):
-                found.add(match.group(2))
-        return found
-    lines = _statements(path, text)
-    if re.search(r"dockerfile|containerfile", name):
-        stages, values, references = {"scratch"}, {}, []
-        for line in lines:
-            if arg := _ARG.match(line):
-                values[arg.group(1)] = arg.group(2).strip("\"'")
-            elif image := _FROM.match(line):
-                references.append(image.group(1))
-                if image.group(2):
-                    stages.add(image.group(2).lower())
-            elif image := _COPY_FROM.match(line):
-                references.append(image.group(1))
-        for reference in references:
-            reference = re.sub(r"\$(?:\{(\w+)[^}]*\}|(\w+))",
-                               lambda m: values.get(m.group(1) or m.group(2), m.group()), reference)
-            if reference.lower() not in stages and not reference.isdigit():
-                found.add(_image_name(reference))
-    for line in lines:
-        found.update(image for image in map(_container_image, _CONTAINER.findall(line)) if image)
-        if not _CODE_FILE.search(path):
-            found.update(_IMAGE.findall(line))
-    return {_image_name(image) for image in found}
-
-
-# ---------------------------------------------------------------- 4. controle neutralise
-
-_IGNORED_FAILURE = re.compile(
-    r"\|\|\s*(?:/bin/)?(?:true\b|:(?=[\s\"';)]|\Z)|exit\s+0\b)|(?<![\w.$-])exit\s+0\b|;\s*(?:/bin/)?true\s*(?:[\"')]|\Z)|(?<![\w-])set\s+\+e\b")
-_SKIPPED = re.compile(
-    r"(?<![\w.])(?:it|test|describe|context|suite)\.(?:skip|todo|fixme|failing|fails|only)\b"
-    r"|(?<![\w.])(?:xit|xtest|xdescribe|xcontext|xspecify|fdescribe)\s*[(.]"
-    r"|\bxfail\b|\bunittest\.(?:skip|expectedFailure)|@(?:skip(?:If|Unless)?|expectedFailure)\b"
-    r"|\bpytest\.(?:mark\.)?(?:skip|importorskip)|\.skipTest\(|\bt\.Skip(?:Now|f)?\(|\bthis\.skip\(|#\[ignore\b"
-    r"|(?i:pass-?with-?no-?tests|--exit-zero\b|test\.?failure\.?ignore|\b(?:continue-on-error|allow_failure|ignore_errors)[\"']?\s*:\s*[\"']?(?:true|yes)\b)")
-_MAKE_IGNORES = re.compile(r"(?m)^\t[@+]*-[@+ \t]*\w.*$")
-_CHECKERS = {"jest", "vitest", "mocha", "ava", "karma", "cypress", "playwright", "pytest", "tox", "nox", "rspec", "phpunit", "ctest",
-             "eslint", "mypy", "pyright", "ruff", "flake8", "pylint", "unittest", "tsc", "shellcheck"}
-_CHECK_RUNNERS = {"npm", "yarn", "pnpm", "bun", "go", "cargo", "mvn", "mvnw", "gradle", "gradlew", "make", "dotnet", "mix", "sbt", "deno",
-                  "composer", "rake", "bundle", "node", "just"}
-_CHECK_TASK = re.compile(r"(?i):?(?:[\w-]+:)*(?:test|tests|check|verify|lint|typecheck|t)(?:[:-][\w:-]+)?\Z")
-_NOT_RUN = {"echo", "printf", "#", "true", ":", "pip", "pip3", "apt", "apt-get", "apk"}
-_TEST_CASE = re.compile(
-    r"(?m)^[ \t]*(?:(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(|(?:it|test)(?:\.each\b[^\n]*)?[ \t]*\(|@(?:Test|ParameterizedTest)\b"
-    r"|func[ \t]+Test\w*\(|#\[test\])")
-
-
-def disabled_checks(path: str, text: str) -> set[str]:
-    """Lignes qui font reussir un controle quoi qu'il arrive, ou qui sautent un test."""
-    found = set()
-    for line in _statements(path, text):
-        ignored = _IGNORED_FAILURE.search(line)
-        if (ignored and _in_command(path, line, ignored.start())) or _SKIPPED.search(line):
-            found.add(line)
-    if path.lower().rsplit("/", 1)[-1] in ("makefile", "gnumakefile") or path.lower().endswith(".mk"):
-        found.update(_MAKE_IGNORES.findall(text))
-    return found
-
-
-def check_count(path: str, text: str) -> int:
-    """Nombre de tests ecrits et de commandes de controle : un correctif ne doit pas en retirer."""
-    if _CODE_FILE.search(path):
-        return len(_TEST_CASE.findall(text))
-    data = json_or_none(text)
-    if isinstance(data, dict):
-        scripts = data.get("scripts")
-        lines = [value for value in scripts.values() if isinstance(value, str)] if isinstance(scripts, dict) else []
-    else:
-        lines = [re.sub(r"^[\w.-]+:\s+", "", line.lstrip("- ")) for line in command_lines(text)]
-    return sum(_is_check(words) for line in lines for words in simple_commands(line))
-
-
-def _is_check(words: list[str]) -> bool:
-    names = [program(word.lstrip("@-")) for word in words]
-    if not names or names[0] in _NOT_RUN or words[0].startswith("#") or {"install", "add"} & set(names):
-        return False
-    runner = next((i for i, name in enumerate(names) if name in _CHECK_RUNNERS), len(names))
-    return any(name in _CHECKERS for name in names) or any(_CHECK_TASK.match(word) for word in words[runner + 1:])
+def refusal(path: str, before: str, after: str) -> str | None:
+    """Raison du refus d'un fichier modifie, ou None si le changement est permis."""
+    if not is_editable(path):
+        return "denied_path"
+    before, after = before.replace("\r\n", "\n"), after.replace("\r\n", "\n")
+    mask = _manifest(path)
+    if mask:
+        return None if _only_versions_change(mask, before, after) else "not_a_version"
+    return _forbidden_addition(path, before, after)

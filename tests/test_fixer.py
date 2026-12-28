@@ -1,23 +1,10 @@
-"""Tests du module pur `fixer` : denylist, candidats, selection, patch, gardes, propose."""
+"""Tests du module pur `fixer` : candidats, selection, patch, gardes, propose."""
 import unittest
 
 from pipeline_doctor import fixer
 from pipeline_doctor.fixer import Edit, FixRejected
 
 FAKE_TOKEN = "ghp_" + "A" * 24
-
-
-class IsDeniedTest(unittest.TestCase):
-    def test_denied_paths(self):
-        for path in (".github/workflows/ci.yml", "sub/.github/x.yml", "Jenkinsfile",
-                     "Jenkinsfile.release", ".env", "config/.env.prod", "certs/server.pem",
-                     "app/secrets.py", "package-lock.json", "web/yarn.lock", "CODEOWNERS",
-                     ".gitmodules", "../x.py", "/etc/passwd", "JENKINSFILE"):
-            self.assertTrue(fixer.is_denied(path), path)
-
-    def test_allowed_paths(self):
-        for path in ("src/app.py", "pom.xml", "package.json", "Dockerfile"):
-            self.assertFalse(fixer.is_denied(path), path)
 
 
 class CandidatePathsTest(unittest.TestCase):
@@ -49,6 +36,16 @@ class CandidatePathsTest(unittest.TestCase):
         self.assertNotIn("tool.py", out)
         self.assertNotIn(".github/workflows/ci.yml", out)
         self.assertEqual(out, ["a.py", "b.py", "c.py"])  # ordre + cap MAX_FILES
+
+    def test_only_files_a_fix_may_change(self):
+        tree = dict.fromkeys(("tests/test_app.py", "setup.py", "scripts/run.py", "conf/app.yml", "src/app.py", "docker-compose.yml"), "100644")
+        log = "ERROR " + " ".join(tree)
+        self.assertEqual(fixer.candidate_paths(log, tree, "tests"), ["src/app.py", "docker-compose.yml"])
+
+    def test_cited_tests_are_read_only(self):
+        tree = dict.fromkeys(("tests/test_app.py", "tests/data.json", "src/app.py", "tests/secrets_test.py"), "100644")
+        log = "ERROR " + " ".join(tree)
+        self.assertEqual(fixer.read_only_paths(log, tree), ["tests/test_app.py"])
 
 
 class SelectFilesTest(unittest.TestCase):
@@ -244,6 +241,12 @@ class BuildPromptTest(unittest.TestCase):
         self.assertIn("line1\nline2", prompt)
         self.assertNotIn("\r\n", prompt)
 
+    def test_read_only_files_are_kept_apart(self):
+        prompt = fixer.build_prompt({}, "log", {"src/a.py": "x"}, {"tests/test_a.py": "y"})
+        readable, editable = prompt.split("Files you may edit")
+        self.assertIn("Read only\n=== tests/test_a.py\ny", readable)
+        self.assertEqual(editable, "\n=== src/a.py\nx")
+
     def test_error_windows_capped_at_4000(self):
         log = "\n".join("ERROR line %d" % i for i in range(2000))
         diag = {"category": "compilation", "cause": "c", "fix": "f"}
@@ -293,6 +296,15 @@ class ProposeTest(unittest.TestCase):
         with self.assertRaises(FixRejected) as ctx:
             fixer.propose(self.DIAG, "log", {"a.py": "x"}, lambda s, u: "not a dict")
         self.assertEqual((ctx.exception.status, ctx.exception.reason), ("no_fix", "bad_json"))
+
+    def test_editing_a_read_only_file_rejected(self):
+        def ask(system, user):
+            self.assertIn("=== tests/test_a.py", user)
+            return {"edits": [{"path": "tests/test_a.py", "search": "2", "replace": "3"}], "summary": "s", "confidence": 0.8}
+
+        with self.assertRaises(FixRejected) as ctx:
+            fixer.propose(self.DIAG, "log", {"src/a.py": "1"}, ask, {"tests/test_a.py": "2"})
+        self.assertEqual(ctx.exception.reason, "unknown_path")
 
     def test_bypass_edit_rejected(self):
         def ask(system, user):

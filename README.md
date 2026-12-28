@@ -97,9 +97,12 @@ PYTHONPATH=src python -m pipeline_doctor.agent --once
 Tout est **off par defaut** : sans `PD_FIX_MODE`, le comportement v1 est identique. Voir
 [ADR-0008](docs/adr/0008-fix-pr-human-validation.md) et [deploy/](deploy/) pour les actions owner.
 
-Les gardes refusent notamment ce qui est nouveau dans un fichier : une adresse reseau, un interpreteur
-alimente par un tube, une image ou un module Go d'un autre nom, un test saute ou un controle neutralise.
-Elles reconnaissent des formes et refusent aussi des correctifs legitimes. La relecture reste le controle final.
+Un correctif ne peut faire que deux choses : changer du code source (hors tests, reglages d'outils, fichiers
+de build et scripts), ou changer la version d'un paquet ou d'une image deja declares. Il n'ajoute au code ni
+adresse, ni appel reseau, ni commande, ni commentaire qui fait taire un controle. Dans les autres cas, le
+diagnostic part sans correctif. La relecture reste le controle final. A verifier en priorite, car aucune regle
+ne les detecte : un controle d'acces retire, une exception avalee, une reponse attendue ecrite en dur, une
+version plus ancienne.
 
 ## Mode graphe : LangGraph + Langfuse (ADR-0005)
 
