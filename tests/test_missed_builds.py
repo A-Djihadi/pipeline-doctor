@@ -124,6 +124,13 @@ class FirstPassTest(ServerCase):
             self.builds[41] = (52, True)
             self.assertEqual(self.run_pass(source, 55), [41])
 
+    def test_older_run_still_in_progress_is_not_announced_later(self):
+        self.builds = {n: (n, False) for n in range(2, 13)}
+        with mock.patch.object(self, "done", lambda: [(n, end, failed) for n, (end, failed) in sorted(self.builds.items(), reverse=True)]):
+            self.run_pass("github", 20)
+            self.builds.update({1: (1, True), 12: (12, True)})    # both were running during the first pass
+            self.assertEqual(self.run_pass("github", 25), [12])
+
     def test_dry_run_is_not_a_first_pass(self):
         for source in self.for_each_source():
             self.builds = {n: (n, True) for n in range(1, 13)}

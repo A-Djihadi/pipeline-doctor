@@ -122,7 +122,8 @@ def _jenkins_build(base, job, number) -> _Build:
 def _new_failures(conn, source, scope, name, last_day, latest, number=lambda build: build):
     """Echecs a examiner, et numero du dernier build trop ancien pour etre annonce.
 
-    `last_day` et `latest` lisent les echecs des dernieres 24 heures et les derniers builds.
+    `last_day` et `latest` lisent les echecs des dernieres 24 heures et les derniers builds : tous pour
+    GitHub, les seuls echecs pour Jenkins.
     """
     ignored = ignored_until(conn, source, scope, name)
     recent = last_day()
@@ -130,7 +131,11 @@ def _new_failures(conn, source, scope, name, last_day, latest, number=lambda bui
         return [build for build in recent if number(build) > ignored], ignored
     # Premier passage. `latest` est lu en second : un build qui finit entre les deux n'est pas perdu.
     builds = latest()
-    return builds, max({number(build) for build in recent} - {number(build) for build in builds}, default=0)
+    seen = {number(build) for build in builds}
+    older = {number(build) for build in recent} - seen
+    if source == "github" and seen:    # y compris un run plus ancien encore en cours
+        older.add(min(seen) - 1)
+    return builds, max(older, default=0)
 
 
 def _resend(conn, source, scope, webhook) -> int:

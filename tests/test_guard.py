@@ -42,7 +42,7 @@ class EditableFileTest(GuardCase):
 
     def test_settings_builds_scripts_and_other_files_are_left_to_a_human(self):
         for path in ("setup.py", "noxfile.py", "build.rs", "vite.config.ts", "karma.conf.js", "jest.setup.js", "jest-setup.ts", "webpack.prod.js", "Package.swift", "ext/a/extconf.rb", "gulpfile.js",
-                     ".eslintrc.js", ".storybook/main.ts", ".github/actions/a/index.js", "scripts/a.py", "bin/a.js", "tools/a.py", "Makefile", "ci.sh", "a.ps1",
+                     ".eslintrc.js", ".storybook/main.ts", ".github/actions/a/index.js", "scripts/a.py", "bin/a.js", "packages/cli/bin/a.js", "conanfile.py", "Rakefile.rb", "tools/a.py", "Makefile", "ci.sh", "a.ps1",
                      "conf/a.yml", "a.json", "a.toml", "a.ini", "a.sql", "README.md", "Jenkinsfile", "tox.ini", "setup.cfg", "docs/conf.py",
                      "package-lock.json", "app/secrets.py", "credentials.ts", "../x.py", "/etc/x.py", "src/../../x.py"):
             self.assertReason("denied_path", path, "a = 1\n", "a = 2\n")
@@ -110,7 +110,7 @@ class SourceCodeTest(GuardCase):
     def test_ordinary_fixes_accepted(self):
         for path, lines in {
             "a.py": ("import os", "from app.models import User", "log.info('3 requests done')", "m = re.compile(x)", "x = db.execute(q)", "f = getattr(user, 'name')",
-                     "# ignore empty lines", "a = x // b.c", "v = '1.2.3'", "model.eval()", "name = platform.system()", "from app import (", "return 'user.name'", "ok = value or False", "d.get('a')"),
+                     "# ignore empty lines", "# TODO: skip empty lines", "a = x // b.c", "v = '1.2.3'", "model.eval()", "name = platform.system()", "from app import (", "return 'user.name'", "ok = value or False", "d.get('a')"),
             "a.js": ("const m = re.exec(text);", "import { sum } from './sum';", "const a = `${b}|${c}`;", "setTimeout(() => f(), 10);", "const p = path.join(a, 'b.json');",
                      "import React from 'react';", "// retry once, skip nothing", "const t = i18n('login.title');"),
             "a.go": ('\t"strings"', "return fmt.Errorf(\"a: %w\", err)"), "a.rs": ("let h = thread::spawn(f);", "#[derive(Debug)]"),

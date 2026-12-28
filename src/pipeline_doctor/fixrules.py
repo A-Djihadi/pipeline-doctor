@@ -21,9 +21,9 @@ _TEST_WORDS = {"test", "tests", "testing", "testdata", "unittest", "unittests", 
                "mock", "mocks", "snapshots", "cypress", "playwright"}
 _TEST_NAME = re.compile(r"(?:\A|[/._-])e2e(?:[/._-]|\Z)|[a-z]IT\.\w+\Z")
 _TOOL_FILE = re.compile(
-    r"(?i)(?:\A|/)(?:(?:setup|extconf|conf|build|noxfile|fabfile|dangerfile|magefile|gulpfile|gruntfile)\.\w+|Package\.swift"
+    r"(?i)(?:\A|/)(?:(?:setup|extconf|conf|build|conanfile|rakefile|noxfile|fabfile|dangerfile|magefile|gulpfile|gruntfile)\.\w+|Package\.swift"
     r"|(?:jest|vitest|karma|webpack|rollup|babel|eslint)[.-][\w.-]+|[\w.-]+\.conf(?:ig)?\.\w+)\Z")
-_SCRIPT_DIRECTORY = re.compile(r"(?i)\A(?:bin|tools|build|ci|hack)/|(?:\A|/)(?:scripts?|buildSrc)/")
+_SCRIPT_DIRECTORY = re.compile(r"(?i)\A(?:tools|build|ci|hack)/|(?:\A|/)(?:bin|scripts?|buildSrc)/")
 _PRIVATE = re.compile(r"(?i)\A/|(?:\A|/)\.|secret|credential")    # `..`, fichiers caches, identifiants
 
 
@@ -190,7 +190,7 @@ _SILENCED = re.compile(
     r"(?i)(?:@ts-(?:nocheck|ignore|expect-error)|\btype:\s*ignore|\bno(?:qa|sec|sonar|lint\w*|semgrep|inspection)\b|\bpragma:?\s*no\b"
     r"|#\s*pragma\s+warning|\b(?:istanbul|[cv]8)\s+ignore|@(?:file:)?\s*suppress|\[\s*suppress|#!?\[\s*(?:allow|expect)\b|codeCoverageIgnore"
     # Forme generale d'une directive : `outil: ignore`, `outil-disable-next-line`.
-    r"|(?:#|//|/\*)\s*@?[\w-]{1,30}?\s?[:-]\s?[\w-]{0,20}?(?:ignore|disable|expect|suppress|skip|allow|exclude|off\b|basic\b)).*")
+    r"|(?:#|//|/\*)\s*(?!todo|fixme|note)@?[\w-]{1,30}?\s?[:-]\s?[\w-]{0,20}?(?:ignore|disable|expect|suppress|skip|allow|exclude|off\b|basic\b)).*")
 _INLINE_TESTS = re.compile(r"#\[\s*(?:cfg\s*\(\s*test|(?:\w+::)?test)\b")    # Rust : tests dans le fichier source
 
 
