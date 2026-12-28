@@ -19,6 +19,15 @@ FAKE_GITHUB_TOKEN = "ghp_" + "A" * 24
 FAKE_JENKINS_TOKEN = "jenkins-api-token"
 
 
+def setUpModule():
+    """`main` puts its lock next to the database: keep both out of the checkout."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    env = mock.patch.dict(os.environ, {"PD_DB": os.path.join(tmp.name, "diag.db")})
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+
+
 def _clean_env():
     for name in ("PD_SOURCES", "PD_REPO", "GITHUB_REPOSITORY", "GITHUB_TOKEN",
                  "PD_JENKINS_URL", "PD_JENKINS_JOBS", "PD_JENKINS_USER",

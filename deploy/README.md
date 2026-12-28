@@ -70,7 +70,7 @@ Slack et Ollama en local. Consequences :
 - Le checkout et un eventuel environnement Python (mode graphe) ne doivent pas etre sous `/home`.
 - `systemd-analyze security pipeline-doctor` mesure l'exposition : 1.2 sur 10 (9.0 sans isolation), avec systemd 255.
 
-## 4b. Alternative : cron (un passage a la fois)
+## 4b. Alternative : cron (un passage toutes les 5 minutes)
 
 ```bash
 sudo tee /etc/cron.d/pipeline-doctor > /dev/null <<'EOF'
@@ -80,7 +80,10 @@ EOF
 
 - La commande tient sur une seule ligne : cron n'accepte pas de suite de ligne avec `\`.
 - `set -a` exporte les variables du fichier. Sans lui, Python ne les voit pas.
-- Choisir 4a **ou** 4b : deux agents en parallele enverraient chaque alerte deux fois.
+- Un seul passage a la fois : un verrou (`diagnostics.db.lock`, a cote de la base) fait sortir aussitot un passage
+  lance pendant qu'un autre travaille, avec le code 0 et une ligne dans le log. Un passage tue ne bloque pas le
+  suivant.
+- Choisir 4a **ou** 4b : le verrou ne protege que deux agents qui partagent la meme base sur le meme serveur.
 
 ## 5. Verifier
 

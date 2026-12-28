@@ -63,6 +63,8 @@ court que cela ne fait perdre aucune alerte. Au tout premier passage, seuls les 
 sont annonces. Jenkins ne liste que les 100 derniers builds d'un job : au-dela de 100 builds pendant un arret,
 les plus anciens ne sont pas vus.
 
+Un seul passage tourne a la fois : un second, lance trop tot, sort aussitot.
+
 - Lancer : `PD_REPO=... GITHUB_TOKEN=... python -m pipeline_doctor.agent --once` (ou `--interval 300`).
 - Voir [deploy/](deploy/) (systemd + cron) et [ADR-0003](docs/adr/0003-agent-auto-heberge.md).
 

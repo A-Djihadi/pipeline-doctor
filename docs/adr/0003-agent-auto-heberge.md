@@ -41,7 +41,9 @@ tunnel ou un runner qui embarque Ollama sont possibles mais fragiles / non « on
      avec un passage toutes les 5 minutes. Au bout de 2 heures, l'alerte part sans diagnostic, avec
      le lien du build (`log_failed`). L'agent passe entre-temps aux runs suivants.
    Limite : si Slack a recu le message mais que sa reponse se perd, l'alerte peut partir deux fois.
-5. **Declencheurs** : `--once` (cron) ou `--interval` (service systemd). Le workflow GitHub
+5. **Declencheurs** : `--once` (cron) ou `--interval` (service systemd). Un verrou (`flock` sur
+   `<PD_DB>.lock`) empeche deux passages simultanes sur la meme base, qui enverraient chaque alerte
+   deux fois. Le second sort aussitot, code 0. Le systeme rend le verrou si l'agent est tue. Le workflow GitHub
    `diagnose.yml` (session 2) reste un fallback sans LLM, non utilise par defaut en production.
 
 ## Consequences

@@ -29,8 +29,10 @@ diagnostic : `notify_error`, puis `notify_failed` (final) apres 24 heures. Un lo
 (`log_error`) est relu plusieurs fois, meme si le build a quitte la liste ; au bout de
 2 heures l'alerte part sans diagnostic (`log_failed`). Il ne bloque pas les autres runs.
 Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
+Un seul passage a la fois par base (verrou `<PD_DB>.lock`).
 """
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -292,6 +294,26 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
     return processed
 
 
+@contextlib.contextmanager
+def _single_pass(db_path):
+    """Verrou a cote de la base. Donne False si un autre passage le tient.
+
+    Le systeme le libere a la fin du processus, meme tue : le fichier reste, sans bloquer.
+    """
+    try:
+        import fcntl
+    except ImportError:    # Windows : pas de verrou
+        yield True
+        return
+    with open(f"{db_path}.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
 def _parse_sources(raw: str):
     """Decoupe PD_SOURCES en liste de sources valides ; None si une source est inconnue."""
     sources = []
@@ -381,7 +403,7 @@ def main(argv=None) -> int:
                 max_per_day=max_per_day,
             )
 
-    def _pass():
+    def _poll_sources():
         for source in sources:
             try:
                 if source == "github":
@@ -396,6 +418,21 @@ def main(argv=None) -> int:
             except Exception as exc:  # une source ne doit pas bloquer l'autre
                 print(f"[agent] source {source} : {exc}", file=sys.stderr)
 
+    def _pass() -> int:
+        if args.dry_run:
+            _poll_sources()
+            return 0
+        try:
+            with _single_pass(db_path) as alone:
+                if alone:
+                    _poll_sources()
+                else:
+                    print("[agent] un autre passage est en cours : celui-ci s'arrete.", file=sys.stderr)
+        except OSError as exc:
+            print(f"[agent] verrou impossible : {exc}", file=sys.stderr)
+            return 1
+        return 0
+
     if args.interval > 0:
         print(f"[agent] boucle : un passage toutes les {args.interval}s (Ctrl-C pour arreter).",
               file=sys.stderr)
@@ -406,8 +443,7 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             return 0
 
-    _pass()
-    return 0
+    return _pass()
 
 
 if __name__ == "__main__":
