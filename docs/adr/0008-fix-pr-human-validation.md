@@ -70,7 +70,8 @@ repository, so the threat model changes:
    - output: ≤ 3 files, ≤ 40 changed lines, `redact()` finds 0 secrets in the patched files and
      in the diff, no `[REDACTED` placeholder, no bypass pattern (`UNSAFE_FIX`, moved to `rules.py`) in added
      lines, no install script added or changed (npm `preinstall`, `install`, `postinstall`, `prepare`
-     and equivalents), no new command that hands downloaded content to an interpreter. The last two
+     and equivalents), no new command that runs downloaded or cloned code, no npm or Python
+     dependency newly taken from an address instead of the registry. The last three
      apply to every editable file. They are pattern-based: they narrow what reaches the reviewer
      and do not replace the review;
    - volume: ≤ 1 open fix PR per base branch (`pr` mode, checked against GitHub),

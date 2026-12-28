@@ -67,6 +67,7 @@ le contenu exact de quelques fichiers du depot. Reponds UNIQUEMENT avec un objet
 
 _DENY_PATTERNS = (
     ".github/*", ".gitlab-ci.yml", ".circleci/*", "jenkinsfile*",
+    ".travis.yml", "bitbucket-pipelines.yml", "appveyor.yml", ".appveyor.yml",
     "azure-pipelines*.yml", ".env*", "*.pem", "*.key", "*.p12", "*.pfx",
     "id_rsa*", "id_ed25519*", "*secret*", "*credential*", "*.tfstate*",
     "*kubeconfig*", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
@@ -317,6 +318,9 @@ def guard(original: dict[str, str], patched: dict[str, str], diff: str) -> None:
             raise FixRejected("rejected", "install_script")
         if rules.remote_scripts(after) - rules.remote_scripts(before):
             raise FixRejected("rejected", "remote_script")
+        if (rules.remote_dependencies(p, after, as_json=as_json)
+                - rules.remote_dependencies(p, before, as_json=as_json)):
+            raise FixRejected("rejected", "remote_dependency")
 
 
 # ---------------------------------------------------------------- eligibilite

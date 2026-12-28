@@ -101,7 +101,8 @@ UNSAFE_FIX = re.compile(
 
 
 # ---------------------------------------------------------------- execution de code
-# Un correctif ne doit ni ajouter un script d'installation, ni executer un fichier telecharge.
+# Un correctif ne doit ni ajouter un script d'installation, ni executer un fichier telecharge, ni
+# prendre une dependance a une adresse.
 # Filtre par motifs, au mieux : la relecture humaine reste le dernier controle (ADR-0008).
 
 # npm : https://docs.npmjs.com/cli/v11/using-npm/scripts#life-cycle-operation-order
@@ -120,6 +121,7 @@ _EVAL_CALL = re.compile(r"(?i)(?<![\w.])(?:exec|eval|iex|invoke-expression)\b")
 _INTERPRETER = (r"(?:(?:(?:ba|z|da|k|a|c|tc|fi)?sh|python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|lua|"
                 r"pwsh|powershell|osascript|iex|invoke-expression|source|eval|exec|cmd)(?:\.exe)?|\.)"
                 r"(?=[\s\"'`();|&<]|\Z)")
+_INTERPRETER_NAME = re.compile(rf"(?i){_INTERPRETER}\Z")
 _INTERPRETER_WORD = re.compile(rf"(?i)(?<![\w.-]){_INTERPRETER}")
 # Debut d'une commande apres un `|`, avec un lanceur eventuel (`sudo -E bash`).
 _PIPED_TO = re.compile(rf"(?i)[\s\"'(]*(?:(?:/[\w./-]*/)?(?:sudo|doas|env|nohup|command|time|busybox|xargs)\s(?:[^;&]*?\s)??)?"
@@ -127,6 +129,39 @@ _PIPED_TO = re.compile(rf"(?i)[\s\"'(]*(?:(?:/[\w./-]*/)?(?:sudo|doas|env|nohup|
 _SAVED_AS = re.compile(r"(?i)(?:\s-[a-z]*o|\s--output(?:-document)?|\s-outfile|>)[\s=]*[\"']?([^\s\"';|&()<>]+)")
 _URL = re.compile(r"(?i)https?://[^\s\"';|&()<>]+")
 _RUN_FILE = re.compile(rf"(?i)(?<![\w.-])(?:{_INTERPRETER}|chmod\s+\S+)(?:\s+-\S+)*\s+[\"']?([^\s\"';|&()<>]+)")
+
+
+# Lancer un paquet sans l'installer : https://docs.npmjs.com/cli/v11/commands/npm-exec
+_RUNNERS = {"npx", "bunx", "pnpx", "uvx"}
+_RUNNER_COMMANDS = {("npm", "exec"), ("npm", "x"), ("pnpm", "dlx"), ("yarn", "dlx"), ("bun", "x"),
+                    ("pipx", "run"), ("deno", "run")}
+_RUNNER_CLIENTS = {client for client, _ in _RUNNER_COMMANDS}
+_NOT_NPM = {"uvx", "pipx", "deno"}
+_PACKAGE_OPTIONS = {"-p", "--package", "--from", "--with"}
+_NPM_CLIENTS = {"npm", "pnpm", "yarn", "bun"}
+_INSTALLERS = _NPM_CLIENTS | {"pip", "pip3", "pipx", "uv", "poetry", "pdm"}
+_INSTALL_COMMANDS = {"install", "i", "add", "download", "wheel"}
+_BUILDERS = _INSTALLERS | {"make", "cmake", "cargo", "go", "mvn", "gradle", "ant", "chmod"}
+_COMMAND_PREFIXES = {"run", "run:", "-", "sudo", "env", "time", "command", "nohup", "then", "do"}
+
+# Paquet designe par une adresse au lieu d'une version du registre.
+# https://docs.npmjs.com/cli/v11/configuring-npm/package-json#dependencies
+# https://pip.pypa.io/en/stable/reference/requirements-file-format/
+_ADDRESS = r"(?:(?:git|hg|svn|bzr)\+|(?:https?|git|ssh|ftp)://|git@|(?:github|gitlab|bitbucket|gist):)"
+_ADDRESS_IN_TOKEN = re.compile(rf"(?i)(?:\A|(?<=[@=])){_ADDRESS}")
+_GITHUB_SHORTHAND = re.compile(r"[\w-][\w.-]*/[\w.-]+(?:#.*)?\Z")    # npm : "user/repo#branche"
+_DEPENDENCY_KEY = re.compile(r"(?i)(?:dependencies|overrides|resolutions)\Z")
+_NPM_LINE = re.compile(
+    r"(?im)^[ \t{]*[\"']?(?!(?:homepage|url|repository|bugs|funding|author|license|registry|\$schema)\b)"
+    rf"([@\w./-]+)[\"']?[ \t]*:[ \t]*[\"']?({_ADDRESS}[^\s\"',]*)")
+_PYTHON_REFERENCE = re.compile(rf"(?i)(?<=[\w\])}} \t.-])@[ \t]*({_ADDRESS}[^\s\"',]*)")    # nom @ adresse
+_REQUIREMENTS_FILE = re.compile(r"(?i)(?:require|constraint)[^\n]*\.(?:txt|in)\Z")
+_REQUIREMENT_LINE = re.compile(
+    r"(?im)^[ \t]*(?:(?:-e|--editable|-i|--index-url|--extra-index-url|-f|--find-links)[ \t=]+)?"
+    rf"({_ADDRESS}\S*)")
+_TOML_SOURCE = re.compile(
+    r"(?im)(?:^|[{,])[ \t]*(?:git|url|index-url|extra-index-url|find-links)[ \t]*=[ \t]*\[?[ \t]*"
+    rf"[\"']({_ADDRESS}[^\"'\n]*)")
 
 
 def _json_or_none(text: str):
@@ -167,8 +202,8 @@ def _basename(name: str) -> str:
     return name.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
 
 
-def remote_scripts(text: str) -> set[str]:
-    """Lignes de commande qui telechargent du code puis le donnent a un interpreteur."""
+def _command_lines(text: str) -> list[str]:
+    """Une ligne par commande, suites de ligne recollees."""
     data = _json_or_none(text)
     if isinstance(data, (dict, list)):  # chaines decodees : `\u007c` vaut `|`
         text = "\n".join(v for _, v in _walk(data) if isinstance(v, str))
@@ -176,11 +211,140 @@ def remote_scripts(text: str) -> set[str]:
     text = text.replace("\r\n", "\n")
     text = re.sub(r"\\\n\s*", " ", text)
     text = re.sub(r"\n[ \t]*(?=\|)", " ", text)
-    text = re.sub(r"\|[ \t]*\n\s*", "| ", text)
+    text = re.sub(r"(\|&?(?:[ \t]*[({])?)[ \t]*\n\s*", r"\1 ", text)
+    return [line.strip() for line in text.split("\n")]
 
-    found, saved, runs = set(), set(), []
-    for line in text.split("\n"):
-        line = line.strip()
+
+def _commands(line: str) -> list[list[str]]:
+    """Mots de chaque commande simple d'une ligne, sans guillemets."""
+    commands = ([word.strip("\"',[]") for word in part.split()] for part in re.split(r"[;&|(){}`]+", line))
+    return [[word for word in words if word] for words in commands if words]
+
+
+def _program(word: str) -> str:
+    return word.rsplit("/", 1)[-1].lower()
+
+
+def _runs_address(words: list[str]) -> bool:
+    """`npx <adresse>` et equivalents. Seul le paquet compte, pas les arguments de l'outil."""
+    for i, word in enumerate(words):
+        name, start = _program(word), i + 1
+        if name not in _RUNNERS:
+            if name not in _RUNNER_CLIENTS:
+                continue
+            while start < len(words) and words[start].startswith("-"):
+                start += 1
+            if start == len(words) or (name, words[start]) not in _RUNNER_COMMANDS:
+                continue
+            start += 1
+        is_package = False
+        for candidate in words[start:]:
+            if _ADDRESS_IN_TOKEN.search(candidate):
+                return True
+            if candidate.startswith("-"):
+                is_package = candidate in _PACKAGE_OPTIONS
+            elif name not in _NOT_NPM and _GITHUB_SHORTHAND.match(candidate):
+                return True
+            elif is_package:
+                is_package = False    # `--package nom` : la commande suit
+            else:
+                break
+    return False
+
+
+def _cloned_directory(words: list[str]) -> str | None:
+    """Dossier cree par `git clone` (ou `gh repo clone`)."""
+    programs = [_program(word) for word in words]
+    if "clone" not in programs or not {"git", "gh"} & set(programs[:programs.index("clone")]):
+        return None
+    args = words[programs.index("clone") + 1:]
+    for i, arg in enumerate(args):
+        if not arg.startswith("-") and re.search(r"[/:$]", arg):
+            target = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else arg
+            return re.split(r"[/:]", target.rstrip("/"))[-1].removesuffix(".git")
+    return None
+
+
+def _runs_clone(lines: list[str]) -> set[str]:
+    """Lignes qui executent un fichier d'un depot clone plus haut."""
+    found, clones, inside = set(), set(), False
+    for line in lines:
+        for words in _commands(line):
+            directory = _cloned_directory(words)
+            if directory:
+                clones.add(directory)
+                continue
+            if not clones:
+                continue
+            for i, word in enumerate(words[:-1]):
+                if word.lower() in ("cd", "pushd", "workdir"):
+                    inside = not clones.isdisjoint(words[i + 1].split("/"))
+            while words and (words[0].lower() in _COMMAND_PREFIXES or re.match(r"\w+=", words[0])):
+                words = words[1:]
+            if not words:
+                continue
+            name, args = _program(words[0]), [word for word in words[1:] if not word.startswith("-")]
+            if name in _BUILDERS:
+                hit = inside
+            elif _INTERPRETER_NAME.match(name):
+                hit = inside and any(not arg.startswith("/") for arg in args)
+            elif "/" in words[0]:
+                hit, args = inside and not words[0].startswith("/"), words[:1]
+            else:
+                continue
+            if hit or any(not clones.isdisjoint(arg.split("/")) for arg in args):
+                found.add(line)
+    return found
+
+
+def _pipes_to_interpreter(part: str) -> bool:
+    """`bash`, mais aussi un groupe `{ ...; bash; }` ou `(bash)`."""
+    parts = re.split(r"[;&({]", part) if re.match(r"\s*[({]", part) else [part]
+    return any(_PIPED_TO.match(piece) for piece in parts)
+
+
+def remote_dependencies(path: str, text: str, *, as_json: bool = True) -> set[tuple[str, str]]:
+    """Dependances npm ou Python prises a une adresse : {(nom, adresse)}."""
+    name = path.lower().rsplit("/", 1)[-1]
+    found = set()
+    data = _json_or_none(text) if as_json else None
+    if data is not None:
+        for key, value in _walk(data):
+            if isinstance(value, dict) and _DEPENDENCY_KEY.search(key or ""):
+                found.update((package or "", spec) for package, spec in _walk(value) if isinstance(spec, str)
+                             and (_ADDRESS_IN_TOKEN.search(spec) or _GITHUB_SHORTHAND.match(spec)))
+    elif name.startswith("package.") or name == "pnpm-workspace.yaml":
+        found.update(_NPM_LINE.findall(text))
+    else:
+        patterns = [_PYTHON_REFERENCE]
+        if _REQUIREMENTS_FILE.search(path):
+            patterns.append(_REQUIREMENT_LINE)
+        if name in ("pyproject.toml", "uv.toml", "pipfile"):
+            patterns.append(_TOML_SOURCE)
+        code = re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", text)
+        found.update(("", address) for pattern in patterns for address in pattern.findall(code))
+
+    for line in _command_lines(text):
+        for words in _commands(line):
+            programs = [_program(word) for word in words]
+            start = next((i for i, program in enumerate(programs) if program in _INSTALLERS), None)
+            if start is None or _INSTALL_COMMANDS.isdisjoint(programs[start + 1:]):
+                continue
+            for previous, word in zip(words[start:], words[start + 1:]):
+                if _ADDRESS_IN_TOKEN.search(word) or (
+                        programs[start] in _NPM_CLIENTS and not previous.startswith("-")
+                        and _GITHUB_SHORTHAND.match(word)):
+                    found.add(("", word))
+    return found
+
+
+def remote_scripts(text: str) -> set[str]:
+    """Lignes de commande qui prennent du code a une adresse et l'executent."""
+    lines = _command_lines(text)
+    found, saved, runs = _runs_clone(lines), set(), []
+    for line in lines:
+        if any(_runs_address(words) for words in _commands(line)):
+            found.add(line)
         runs.extend((_basename(m.group(1)), line) for m in _RUN_FILE.finditer(line))
         if _FETCH_CALL.search(line) and _EVAL_CALL.search(line):
             found.add(line)
@@ -188,8 +352,8 @@ def remote_scripts(text: str) -> set[str]:
             continue
         saved.update(_basename(name) for name in _SAVED_AS.findall(line) + _URL.findall(line))
         fetched = False
-        for part in line.replace("||", ";").split("|"):
-            if fetched and _PIPED_TO.match(part):
+        for part in line.replace("||", ";").replace("|&", "|").split("|"):
+            if fetched and _pipes_to_interpreter(part):
                 found.add(line)
             fetched = fetched or bool(_FETCH_COMMAND.search(part))
         interpreter = _INTERPRETER_WORD.search(line)
