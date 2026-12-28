@@ -5,9 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# A ajuster : utilisateur qui lancera le service (doit pouvoir lire le checkout
-# et joindre Ollama sur localhost).
-User=YOUR_USER
+# Compte dedie, sans shell ni droits (deploy/README.md, section 1). Il doit pouvoir lire le
+# checkout et joindre Ollama sur localhost.
+User=pipeline-doctor
+Group=pipeline-doctor
 # Checkout du depot sur le serveur.
 WorkingDirectory=/opt/pipeline-doctor
 Environment=PYTHONPATH=/opt/pipeline-doctor/src

@@ -5,8 +5,14 @@ VPS). Il poll l'API GitHub pour les runs CI en echec, diagnostique via Ollama et
 
 ## 1. Preparer le serveur
 
+L'agent tourne sous un compte dedie, sans shell. Il lit le checkout (qui reste a root) et n'ecrit
+que dans `/var/lib/pipeline-doctor`.
+
 ```bash
-git clone https://github.com/A-Djihadi/pipeline-doctor.git /opt/pipeline-doctor
+sudo git clone https://github.com/A-Djihadi/pipeline-doctor.git /opt/pipeline-doctor
+sudo useradd --system --user-group --no-create-home --home-dir /var/lib/pipeline-doctor \
+  --shell /usr/sbin/nologin pipeline-doctor
+sudo install -d -m 700 -o pipeline-doctor -g pipeline-doctor /var/lib/pipeline-doctor
 cd /opt/pipeline-doctor
 # verifier que Ollama repond
 curl -s http://localhost:11434/api/tags | head
@@ -25,7 +31,11 @@ Ne le committe jamais.
 
 ## 3. Fichier d'environnement (secrets)
 
+Le fichier appartient au compte de l'agent, seul a pouvoir le lire (avec root). Il est cree avec
+ses droits definitifs avant de recevoir les secrets.
+
 ```bash
+sudo install -m 600 -o pipeline-doctor -g pipeline-doctor /dev/null /etc/pipeline-doctor.env
 sudo tee /etc/pipeline-doctor.env > /dev/null <<'EOF'
 PD_REPO=A-Djihadi/pipeline-doctor
 PD_WORKFLOW=ci.yml
@@ -33,16 +43,19 @@ GITHUB_TOKEN=github_pat_XXXX
 SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
 OLLAMA_URL=http://localhost:11434
 OLLAMA_MODEL=qwen2.5-coder:3b
+PD_DB=/var/lib/pipeline-doctor/diagnostics.db
 EOF
-sudo chmod 600 /etc/pipeline-doctor.env
 ```
+
+Une valeur qui contient un espace, `$`, `&`, `;` ou `#` s'ecrit entre apostrophes : le fichier est lu
+par systemd (4a) et par le shell (4b et 5).
 
 `SLACK_WEBHOOK_URL` est optionnel : sans lui, l'agent journalise mais ne notifie pas.
 
 ## 4a. Service systemd (boucle continue)
 
 ```bash
-# ajuster User= et WorkingDirectory= dans deploy/pipeline-doctor.service
+# si le checkout n'est pas dans /opt/pipeline-doctor, ajuster les chemins du fichier .service
 sudo cp deploy/pipeline-doctor.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now pipeline-doctor
@@ -53,26 +66,47 @@ sudo journalctl -u pipeline-doctor -f
 
 ```bash
 sudo tee /etc/cron.d/pipeline-doctor > /dev/null <<'EOF'
-*/5 * * * * root cd /opt/pipeline-doctor && . /etc/pipeline-doctor.env && \
-  PYTHONPATH=src /usr/bin/python3 -m pipeline_doctor.agent --once >> /var/log/pipeline-doctor.log 2>&1
+*/5 * * * * pipeline-doctor cd /opt/pipeline-doctor && set -a && . /etc/pipeline-doctor.env && set +a && PYTHONPATH=src /usr/bin/python3 -m pipeline_doctor.agent --once >> /var/lib/pipeline-doctor/agent.log 2>&1
 EOF
 ```
+
+- La commande tient sur une seule ligne : cron n'accepte pas de suite de ligne avec `\`.
+- `set -a` exporte les variables du fichier. Sans lui, Python ne les voit pas.
+- Choisir 4a **ou** 4b : deux agents en parallele enverraient chaque alerte deux fois.
 
 ## 5. Verifier
 
 ```bash
-cd /opt/pipeline-doctor
-. /etc/pipeline-doctor.env
-PYTHONPATH=src python3 -m pipeline_doctor.agent --once --dry-run   # voir sans rien envoyer
+# un passage sans rien envoyer, sous le compte de l'agent
+sudo -u pipeline-doctor sh -c 'cd /opt/pipeline-doctor && set -a && . /etc/pipeline-doctor.env && set +a &&
+  PYTHONPATH=src python3 -m pipeline_doctor.agent --once --dry-run'
 ```
 
-Le journal des diagnostics est dans la base `PD_DB` (defaut `diagnostics.db`).
+Le journal des diagnostics est dans la base `PD_DB`. Pour le lire :
+
+```bash
+cd /opt/pipeline-doctor
+sudo -u pipeline-doctor env PYTHONPATH=src python3 -m pipeline_doctor journal \
+  --db /var/lib/pipeline-doctor/diagnostics.db
+```
+
+### Installation existante
+
+Creer le compte et le dossier (section 1), arreter l'agent, puis deplacer la base **avant** de le
+relancer. Avec une base vide, il renverrait une alerte pour chaque echec recent.
+
+```bash
+sudo install -m 600 -o pipeline-doctor -g pipeline-doctor \
+  /opt/pipeline-doctor/diagnostics.db /var/lib/pipeline-doctor/diagnostics.db
+sudo chown pipeline-doctor:pipeline-doctor /etc/pipeline-doctor.env   # reste en 600
+echo 'PD_DB=/var/lib/pipeline-doctor/diagnostics.db' | sudo tee -a /etc/pipeline-doctor.env
+```
 
 ## 6. Source Jenkins (lecture seule, ADR-0007)
 
 Cree un utilisateur Jenkins dedie avec uniquement `Overall/Read` + `Job/Read` sur les jobs
 surveilles, puis genere un token API pour cet utilisateur. Stocke-les dans
-`/etc/pipeline-doctor.env` (chmod 600) :
+`/etc/pipeline-doctor.env` (section 3) :
 
 ```bash
 PD_JENKINS_URL=https://jenkins.example.com

@@ -28,7 +28,7 @@ tunnel ou un runner qui embarque Ollama sont possibles mais fragiles / non « on
 
 ## Consequences
 - Un token lecture seule (PAT `Actions: read`) doit etre present sur le serveur, stocke hors du
-  depot (fichier d'environnement, chmod 600).
+  depot (fichier d'environnement, chmod 600, proprietaire : le compte dedie de l'agent).
 - Latence = frequence de poll : compromis entre fraicheur de l'alerte et volume d'appels API.
 - Le diagnostic ne depend d'aucun modele cloud ; l'escalade DeepSeek / Claude (confiance basse)
   reste une etape ulterieure, conforme a ADR-0001 (« Ollama d'abord »).
