@@ -23,6 +23,10 @@ class RetryCase(unittest.TestCase):
         self.db = os.path.join(self._tmp.name, "diag.db")
         self.runs = [{"id": 101, "name": "CI", "head_branch": "main", "conclusion": "failure"}]
         self.send = mock.Mock()
+        self.now = 1_800_000_000.0
+        clock = mock.patch("time.time", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.job_log = mock.Mock(return_value="boom")
         for name, value in (
             ("list_runs", lambda *a, **k: self.runs),
@@ -37,11 +41,14 @@ class RetryCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def github_pass(self, **kwargs):
+    def github_pass(self, minutes=180, **kwargs):
+        """One pass, `minutes` after the previous one. By default any retry is due."""
+        self.now += minutes * 60
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             return agent.poll_once("o/r", "t", "ci.yml", self.db, HOOK, **kwargs)
 
-    def jenkins_pass(self):
+    def jenkins_pass(self, minutes=180):
+        self.now += minutes * 60
         with contextlib.redirect_stderr(io.StringIO()):
             return agent.poll_jenkins_once(JENKINS, ["app"], "u", "t", self.db, HOOK)
 
@@ -123,6 +130,56 @@ class NotifyRetryTest(RetryCase):
             self.github_pass(fix=settings)
         self.assertEqual(run_fix.call_count, 1)
         self.assertEqual(self.statuses(), ["diagnosed"])
+
+
+class SpacingTest(RetryCase):
+    """The agent runs every 5 minutes; the five attempts are spread over about two hours."""
+
+    def _attempt_times(self, one_pass, counter):
+        times = []
+        for minute in range(0, 300, 5):
+            before = counter.call_count
+            one_pass(minutes=5)
+            if counter.call_count > before:
+                times.append(minute)
+        return times
+
+    def test_github_attempts_cover_two_hours(self):
+        self.send.side_effect = OSError("down")
+        self.assertEqual(self._attempt_times(self.github_pass, self.send), [0, 5, 20, 55, 120])
+        self.assertEqual(self.statuses(), ["notify_failed"])
+
+    def test_jenkins_attempts_cover_two_hours(self):
+        self.send.side_effect = OSError("down")
+        self.assertEqual(self._attempt_times(self.jenkins_pass, self.send), [0, 5, 20, 55, 120])
+        self.assertEqual(self.statuses("jenkins_diagnostics"), ["notify_failed"])
+
+    def test_unreadable_log_attempts_cover_two_hours(self):
+        self.job_log.side_effect = OSError("gone")
+        self.assertEqual(self._attempt_times(self.github_pass, self.job_log), [0, 5, 20, 55, 120])
+        self.assertEqual(self.statuses(), ["log_failed"])
+
+    def test_log_lost_during_an_outage_keeps_the_same_spacing(self):
+        self.send.side_effect = OSError("down")
+        self.github_pass()
+        self.job_log.side_effect = OSError("gone")
+        self.assertEqual(self._attempt_times(self.github_pass, self.job_log), [0, 15, 50, 115])
+        self.assertEqual(self.statuses(), ["notify_failed"])
+
+    def test_alert_is_sent_after_a_ninety_minute_outage(self):
+        self.send.side_effect = OSError("down")
+        for _ in range(18):
+            self.github_pass(minutes=5)
+        self.send.side_effect = None
+        for _ in range(12):
+            self.github_pass(minutes=5)
+        self.assertEqual(self.statuses(), ["diagnosed"])
+
+    def test_clock_set_back_does_not_block_the_retry(self):
+        self.send.side_effect = OSError("down")
+        self.github_pass()
+        self.send.side_effect = None
+        self.assertEqual(self.github_pass(minutes=-600), 1)
 
 
 class ExistingDatabaseTest(RetryCase):

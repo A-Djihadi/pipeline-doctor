@@ -4,24 +4,29 @@ Chaque run CI en echec est traite une seule fois : son id est enregistre,
 pour ne jamais re-notifier le meme echec au passage suivant. L'historique
 (posologie) servira de base a la session 4 (journal des diagnostics).
 
-Exceptions, reprises aux passages suivants, `MAX_NOTIFY_ATTEMPTS` essais au plus par run :
+Exceptions, reprises plus tard, `MAX_NOTIFY_ATTEMPTS` essais au plus par run, de plus en plus espaces :
 - une alerte Slack qui n'est pas partie (`notify_error`, puis `notify_failed`) ;
 - un log illisible (`log_error`, puis `log_failed`).
 """
+import calendar
 import json
 import sqlite3
 import time
 
 MAX_NOTIFY_ATTEMPTS = 5
-NOTIFY_PENDING = "notify_error"    # sera repris au passage suivant
+# Attente minimale apres chaque essai rate, en minutes. Avec un passage toutes les 5 minutes, les
+# essais tombent a 0, 5, 20, 55 et 120 minutes. Une minute de marge : l'heure notee est celle de
+# la fin de l'essai, pas du debut du passage.
+RETRY_DELAYS = (4, 14, 34, 64)
+NOTIFY_PENDING = "notify_error"    # sera repris
 NOTIFY_FAILED = "notify_failed"    # abandon, etat final
-LOG_PENDING = "log_error"          # log illisible, sera repris au passage suivant
+LOG_PENDING = "log_error"          # log illisible, sera repris
 LOG_FAILED = "log_failed"          # abandon, etat final
 _PENDING = (NOTIFY_PENDING, LOG_PENDING)
 
 
 def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
 
 
 def init(path: str) -> sqlite3.Connection:
@@ -107,7 +112,8 @@ def is_processed(conn: sqlite3.Connection, run_id) -> bool:
 
 
 def set_run_status(conn: sqlite3.Connection, run_id, status):
-    conn.execute("UPDATE diagnostics SET status = ? WHERE run_id = ?", (status, run_id))
+    conn.execute("UPDATE diagnostics SET status = ?, processed_at = ? WHERE run_id = ?",
+                 (status, _now(), run_id))
     conn.commit()
 
 
@@ -124,6 +130,20 @@ def _count_failure(conn: sqlite3.Connection, source, source_ref) -> bool:
         (source, str(source_ref)),
     ).fetchone()[0]
     return attempts >= MAX_NOTIFY_ATTEMPTS
+
+
+def is_waiting(conn: sqlite3.Connection, source, source_ref) -> bool:
+    """Vrai si le dernier essai rate est trop recent pour recommencer."""
+    table, key = (("diagnostics", "run_id") if source == "github"
+                  else ("jenkins_diagnostics", "build_key"))
+    last = conn.execute(f"SELECT processed_at FROM {table} WHERE {key} = ?", (source_ref,)).fetchone()
+    count = conn.execute("SELECT attempts FROM notify_attempts WHERE source = ? AND source_ref = ?",
+                         (source, str(source_ref))).fetchone()
+    if not last or not count:
+        return False
+    elapsed = time.time() - calendar.timegm(time.strptime(last[0], "%Y-%m-%dT%H:%M:%SZ"))
+    # Une duree negative (horloge reculee) ne doit pas bloquer la reprise.
+    return 0 <= elapsed < 60 * RETRY_DELAYS[min(count[0], len(RETRY_DELAYS)) - 1]
 
 
 def notify_failure(conn: sqlite3.Connection, source, source_ref) -> str:
@@ -174,7 +194,8 @@ def is_build_processed(conn: sqlite3.Connection, build_key) -> bool:
 
 
 def set_build_status(conn: sqlite3.Connection, build_key, status):
-    conn.execute("UPDATE jenkins_diagnostics SET status = ? WHERE build_key = ?", (status, build_key))
+    conn.execute("UPDATE jenkins_diagnostics SET status = ?, processed_at = ? WHERE build_key = ?",
+                 (status, _now(), build_key))
     conn.commit()
 
 

@@ -20,8 +20,8 @@ Variables d'environnement :
 Politique d'idempotence : un run (GitHub) ou un build (Jenkins) est traite une seule
 fois (journal). Si le diagnostic LLM echoue, on notifie quand meme avec « diagnostic
 indisponible » et on journalise `llm_error`. Si l'envoi Slack echoue, statut
-`notify_error` : le run est repris aux passages suivants, puis `notify_failed` (final) apres
-`journal.MAX_NOTIFY_ATTEMPTS` essais. Un log illisible suit la meme regle (`log_error`, puis
+`notify_error` : le run est repris plus tard, puis `notify_failed` (final) apres
+`journal.MAX_NOTIFY_ATTEMPTS` essais espaces sur environ 2 heures (`journal.RETRY_DELAYS`). Un log illisible suit la meme regle (`log_error`, puis
 `log_failed`) et ne bloque pas les autres runs. Les sources sont isolees : l'echec de l'une n'empeche pas l'autre.
 """
 import argparse
@@ -33,7 +33,7 @@ import time
 from .github import failed_job_ids, job_log, list_jobs, list_runs, run_url
 from .jenkins import JenkinsError, build_url, check_base_url, console_log, list_failed_builds
 from .fixflow import FixSettings, run_fix
-from .journal import NOTIFY_PENDING, build_status, has_fix, is_build_processed, is_processed
+from .journal import NOTIFY_PENDING, build_status, has_fix, is_build_processed, is_processed, is_waiting
 from .journal import init as init_journal
 from .journal import log_failure, notify_failure
 from .journal import record, record_build, run_status, set_build_status, set_run_status
@@ -97,7 +97,7 @@ def poll_once(repo, token, workflow, db_path, webhook, dry_run=False, fix=None):
             run_id = run.get("id")
             if run.get("conclusion") != "failure":
                 continue
-            if is_processed(conn, run_id):
+            if is_processed(conn, run_id) or is_waiting(conn, "github", run_id):
                 continue
 
             branch = run.get("head_branch") or "-"
@@ -170,7 +170,7 @@ def poll_jenkins_once(base, jobs, user, token, db_path, webhook, dry_run=False,
                 continue
             for number in failed:
                 key = build_url(base, job, number)
-                if is_build_processed(conn, key):
+                if is_build_processed(conn, key) or is_waiting(conn, "jenkins", key):
                     continue
                 try:
                     raw = console_log(base, job, number, user, token,
