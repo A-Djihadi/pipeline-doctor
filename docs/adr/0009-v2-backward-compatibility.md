@@ -34,7 +34,8 @@ already processed and re-notify every recent failure.
    `journal.init()` additionally runs `CREATE TABLE IF NOT EXISTS` for two new tables:
    `jenkins_diagnostics` (key: canonical build URL) and `fix_proposals` (unique
    `(source, source_ref)`). Opening a v1 database with v2 code leaves every existing row intact;
-   opening it again with v1 code still works (v1 ignores unknown tables).
+   opening it again with v1 code still works (v1 ignores unknown tables). Failed Slack attempts are
+   counted the same way, in an additional `notify_attempts` table.
 5. **Sources are isolated.** A failure of one source (Jenkins unreachable, bad credentials) is
    reported on stderr and does not prevent the other source from being polled in the same pass.
    A failure of the fix flow never changes the diagnosis status, the diagnosis Slack message, or

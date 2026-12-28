@@ -19,7 +19,10 @@ tunnel ou un runner qui embarque Ollama sont possibles mais fragiles / non « on
 3. **Journal SQLite** (idempotence) : un run est traite une seule fois ; l'historique est la base
    de la session 4 (journal des diagnostics).
 4. **Resilience** : echec du LLM -> on notifie quand meme « diagnostic indisponible » et on
-   journalise `llm_error` ; sans `SLACK_WEBHOOK_URL`, on n'echoue pas.
+   journalise `llm_error` ; sans `SLACK_WEBHOOK_URL`, on n'echoue pas. Si l'envoi Slack echoue, on
+   journalise `notify_error` et le run est repris aux passages suivants tant qu'il figure dans la
+   liste lue par l'agent (10 derniers runs), 5 essais au plus, puis `notify_failed` (final).
+   Limite : si Slack a recu le message mais que sa reponse se perd, l'alerte peut partir deux fois.
 5. **Declencheurs** : `--once` (cron) ou `--interval` (service systemd). Le workflow GitHub
    `diagnose.yml` (session 2) reste un fallback sans LLM, non utilise par defaut en production.
 
