@@ -62,6 +62,14 @@ sudo systemctl enable --now pipeline-doctor
 sudo journalctl -u pipeline-doctor -f
 ```
 
+Le service est isole du serveur : systeme de fichiers en lecture seule sauf `/var/lib/pipeline-doctor`
+(`StateDirectory=`), `/home` invisible, aucun privilege. Le reseau reste ouvert vers GitHub, Jenkins,
+Slack et Ollama en local. Consequences :
+
+- `PD_DB` doit rester dans `/var/lib/pipeline-doctor`. Ailleurs, l'agent ne peut pas ecrire son journal.
+- Le checkout et un eventuel environnement Python (mode graphe) ne doivent pas etre sous `/home`.
+- `systemd-analyze security pipeline-doctor` mesure l'exposition : 1.2 sur 10 (9.0 sans isolation), avec systemd 255.
+
 ## 4b. Alternative : cron (un passage a la fois)
 
 ```bash

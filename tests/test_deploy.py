@@ -63,5 +63,22 @@ class DedicatedAccountTest(unittest.TestCase):
         self.assertIn(f"install -m 600 -o pipeline-doctor -g pipeline-doctor /dev/null {ENV_FILE}", README)
 
 
+class UnitSandboxTest(unittest.TestCase):
+    def test_isolation_directives(self):
+        for directive in ("NoNewPrivileges=true", "ProtectSystem=strict", "ProtectHome=true", "PrivateTmp=true",
+                          "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX"):
+            with self.subTest(directive=directive):
+                self.assertIn(f"\n{directive}\n", UNIT)
+
+    def test_journal_lives_in_the_only_writable_directory(self):
+        self.assertIn("\nStateDirectory=pipeline-doctor\n", UNIT)
+        self.assertIn("\nEnvironment=PD_DB=/var/lib/pipeline-doctor/diagnostics.db\n", UNIT)
+        self.assertIn("PD_DB=/var/lib/pipeline-doctor/diagnostics.db\n", _section("3."))
+
+    def test_network_stays_available(self):
+        for directive in ("PrivateNetwork=", "IPAddressDeny=", "RestrictNetworkInterfaces="):
+            self.assertNotIn(directive, UNIT)
+
+
 if __name__ == "__main__":
     unittest.main()

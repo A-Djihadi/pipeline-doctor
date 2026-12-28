@@ -14,9 +14,42 @@ WorkingDirectory=/opt/pipeline-doctor
 Environment=PYTHONPATH=/opt/pipeline-doctor/src
 # Identifiants et secrets : dans un fichier a part, en chmod 600 (jamais dans ce fichier).
 EnvironmentFile=/etc/pipeline-doctor.env
+# Seul dossier ou l'agent peut ecrire (journal SQLite). Le checkout est en lecture seule.
+StateDirectory=pipeline-doctor
+StateDirectoryMode=0700
+Environment=PD_DB=/var/lib/pipeline-doctor/diagnostics.db
 ExecStart=/usr/bin/python3 -m pipeline_doctor.agent --interval 300
 Restart=on-failure
 RestartSec=30
+
+# Isolation. Mesurer : systemd-analyze security pipeline-doctor
+NoNewPrivileges=true
+CapabilityBoundingSet=
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RemoveIPC=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Le reseau reste ouvert : GitHub, Jenkins et Slack en HTTPS, Ollama sur localhost.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

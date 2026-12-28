@@ -29,6 +29,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) - versionnage 
 - Correctifs proposes : refus de tout script d'installation ajoute ou modifie (`install_script`) et de toute commande qui donne un telechargement a un interpreteur (`remote_script`), dans tous les fichiers editables.
 - Agent : une alerte que Slack n'a pas acceptee (`notify_error`) est reprise aux passages suivants, 5 essais au plus, puis marquee `notify_failed`. Nouvelle table `notify_attempts` ; une base existante s'ouvre sans migration.
 - Deploiement : compte dedie a la place de root, fichier de secrets lisible par ce compte seul, variables bien transmises a l'agent dans les commandes documentees (`set -a`), journal dans `/var/lib/pipeline-doctor`.
+- Service systemd isole (`ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, appels systeme filtres) ; exposition `systemd-analyze security` de 9.0 a 1.2. Le journal passe par `StateDirectory=`.
 - Le log brut ne transite plus par l'etat du graphe (contexte d'execution LangGraph) : il n'apparait plus en entree des spans Langfuse, meme sans le `mask`.
 - `evals --langfuse` pousse dans le dataset un log nettoye par le sanitizer (le `mask` ne couvre pas les datasets) ; le log brut reste local pour l'execution et l'evaluateur `no_secret_leak`.
 
